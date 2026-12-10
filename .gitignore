@@ -1,0 +1,10 @@
+# Databases, secrets, passwords and backups never leave this machine
+data/*
+!data/.gitkeep
+.env*
+*.db
+*.db-wal
+*.db-shm
+*.pem
+*.key
+config/policies.json.tmp*

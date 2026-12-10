@@ -1,0 +1,287 @@
+// Cluster 3 — Data Transaksi Emas. transactions.db
+// - transaction_users: customer profile; phone number encrypted (AES-256-GCM) + blind index.
+// - gold_transactions: append-only ledger (JUAL_EMAS / BELI_EMAS / HANYA_DAFTAR).
+// - audit_trail: append-only, SHA-256 hash-chained; every write lands in the same SQL
+//   transaction as its audit entry, so there is never a write without an audit record.
+import { createHash } from 'node:crypto';
+import { getDb, withTransaction } from '../dbManager.js';
+import { encrypt, decrypt, blindIndex, PURPOSE } from '../cryptoVault.js';
+import {
+  HttpError, validate, pagination, buildWhere, parseId, isUniqueViolation, notFound, forbidden, nowIso,
+} from './common.js';
+
+export const JENIS_AKTIVITAS = ['JUAL_EMAS', 'BELI_EMAS', 'HANYA_DAFTAR'];
+const GENESIS = '0'.repeat(64);
+const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+const db = () => getDb('transactions');
+
+const USER_SPEC = {
+  nama_user: { type: 'string', required: true, max: 120 },
+  no_telepon: { type: 'string', required: true, max: 20 },
+  provinsi: { type: 'string', required: true, max: 80 },
+  kota_kabupaten: { type: 'string', required: true, max: 80 },
+  kecamatan: { type: 'string', required: true, max: 80 },
+};
+const RECORD_SPEC = {
+  user_id: { type: 'int', required: true, min: 1 },
+  jenis_aktivitas: { type: 'string', required: true, upper: true, enum: ['JUAL_EMAS', 'BELI_EMAS'] },
+  gramasi: { type: 'number', required: true, min: 0.001, max: 100000 },
+  nominal: { type: 'int', required: true, min: 1, max: 1e13 },
+};
+
+/** Normalizes Indonesian phone numbers to 08xxxxxxxx form. */
+export function normalizePhone(raw) {
+  let p = String(raw).replace(/[\s\-().]/g, '');
+  if (p.startsWith('+62')) p = '0' + p.slice(3);
+  else if (p.startsWith('62')) p = '0' + p.slice(2);
+  if (!/^08\d{7,12}$/.test(p)) throw new HttpError(422, 'VALIDATION_FAILED', 'validation failed', ['no_telepon must be a valid Indonesian mobile number']);
+  return p;
+}
+export const maskPhone = (p) => `${p.slice(0, 4)}${'*'.repeat(Math.max(p.length - 8, 2))}${p.slice(-4)}`;
+
+export function appendAudit(d, { requestId, actor, action, entity, entityId, payload }) {
+  const prev = d.prepare('SELECT hash FROM audit_trail ORDER BY id DESC LIMIT 1').get()?.hash ?? GENESIS;
+  const ts = nowIso();
+  const payloadHash = sha256(JSON.stringify(payload ?? null));
+  const hash = sha256([prev, ts, requestId ?? '', actor.id, actor.type, action, entity, entityId ?? '', payloadHash].join('|'));
+  d.prepare(`INSERT INTO audit_trail (ts, request_id, actor, actor_type, action, entity, entity_id, payload_hash, prev_hash, hash)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(ts, requestId ?? null, actor.id, actor.type, action, entity, entityId ?? null, payloadHash, prev, hash);
+}
+
+/** Migration: raises "has transacted" flags on a customer (never lowers them). Returns true if changed. */
+export function markTransacted(id, flags, actor, requestId) {
+  const d = db();
+  const row = d.prepare('SELECT status_jual, status_beli, transaksi_lama FROM transaction_users WHERE id = ?').get(id);
+  const raised = Object.keys(flags).filter((k) => flags[k] === 1 && row[k] === 0 && ['status_jual', 'status_beli', 'transaksi_lama'].includes(k));
+  if (!raised.length) return false;
+  d.prepare(`UPDATE transaction_users SET ${raised.map((k) => `${k} = 1`).join(', ')}, updated_at = ? WHERE id = ?`).run(nowIso(), id);
+  appendAudit(d, { requestId, actor, action: 'USER_MIGRATE_FLAGS', entity: 'transaction_users', entityId: id, payload: raised });
+  return true;
+}
+
+export function verifyAuditChain() {
+  let prev = GENESIS;
+  let count = 0;
+  for (const r of db().prepare('SELECT * FROM audit_trail ORDER BY id').iterate()) {
+    const expect = sha256([prev, r.ts, r.request_id ?? '', r.actor, r.actor_type, r.action, r.entity, r.entity_id ?? '', r.payload_hash].join('|'));
+    if (r.prev_hash !== prev || r.hash !== expect) return { valid: false, brokenAtId: r.id, checked: count };
+    prev = r.hash;
+    count++;
+  }
+  return { valid: true, checked: count, head: prev };
+}
+
+function presentUser(row, reveal) {
+  if (!row) return row;
+  const { no_telepon, no_telepon_idx, no_telepon_mask, ...rest } = row;
+  rest.no_telepon = no_telepon_mask;
+  rest.pernah_transaksi = Boolean(rest.status_jual || rest.status_beli || rest.transaksi_lama);
+  if (reveal) {
+    try { rest.no_telepon = decrypt(no_telepon, PURPOSE.CUSTOMER_PHONE); } catch { rest.no_telepon_error = 'decryption failed'; }
+  }
+  return rest;
+}
+
+function wantsReveal(query, actor) {
+  if (query.get('include_sensitive') !== '1') return false;
+  if (actor.role !== 'admin') throw forbidden('only admin may read customer identity');
+  return true;
+}
+
+const getUser = (id) => db().prepare('SELECT * FROM transaction_users WHERE id = ?').get(id);
+
+function listUsers(query, actor) {
+  const reveal = wantsReveal(query, actor);
+  const extra = [];
+  const phone = query.get('no_telepon');
+  if (phone) extra.push(['no_telepon_idx = :pidx', { pidx: blindIndex(normalizePhone(phone), PURPOSE.CUSTOMER_PHONE) }]);
+  const { where, params } = buildWhere(query, ['provinsi', 'kota_kabupaten', 'kecamatan', 'status_jual', 'status_beli'], { like: ['nama_user'], extra });
+  const { limit, offset } = pagination(query);
+  const total = db().prepare(`SELECT COUNT(*) AS n FROM transaction_users ${where}`).get(params).n;
+  const rows = db().prepare(`SELECT * FROM transaction_users ${where} ORDER BY id DESC LIMIT :limit OFFSET :offset`)
+    .all({ ...params, limit, offset });
+  return { data: rows.map((r) => presentUser(r, reveal)), total, limit, offset };
+}
+
+export function registerUser(body, actor, requestId, { waktu = null } = {}) {
+  const v = validate(body, USER_SPEC);
+  const phone = normalizePhone(v.no_telepon);
+  const d = db();
+  try {
+    return withTransaction(d, () => {
+      const u = d.prepare(`
+        INSERT INTO transaction_users (nama_user, no_telepon, no_telepon_idx, no_telepon_mask, provinsi, kota_kabupaten, kecamatan)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+        v.nama_user, encrypt(phone, PURPOSE.CUSTOMER_PHONE), blindIndex(phone, PURPOSE.CUSTOMER_PHONE), maskPhone(phone),
+        v.provinsi, v.kota_kabupaten, v.kecamatan,
+      );
+      const userId = Number(u.lastInsertRowid);
+      if (waktu) d.prepare('UPDATE transaction_users SET created_at = ? WHERE id = ?').run(waktu, userId);
+      const t = d.prepare(`INSERT INTO gold_transactions (user_id, jenis_aktivitas, gramasi, nominal, request_id, waktu_transaksi)
+                           VALUES (?, 'HANYA_DAFTAR', 0, 0, ?, ?)`).run(userId, requestId ?? null, waktu ?? nowIso());
+      appendAudit(d, { requestId, actor, action: 'USER_REGISTER', entity: 'transaction_users', entityId: userId, payload: { ...v, no_telepon: phone } });
+      appendAudit(d, { requestId, actor, action: 'HANYA_DAFTAR', entity: 'gold_transactions', entityId: Number(t.lastInsertRowid), payload: { userId } });
+      return { status: 201, body: { data: presentUser(getUser(userId), false) } };
+    });
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_PHONE', 'a user with this phone number already exists');
+    throw err;
+  }
+}
+
+function updateUser(id, body, actor, requestId) {
+  const v = validate(body, USER_SPEC, { partial: true });
+  const d = db();
+  const cols = {};
+  for (const k of ['nama_user', 'provinsi', 'kota_kabupaten', 'kecamatan']) if (k in v) cols[k] = v[k];
+  if (v.no_telepon) {
+    const phone = normalizePhone(v.no_telepon);
+    Object.assign(cols, {
+      no_telepon: encrypt(phone, PURPOSE.CUSTOMER_PHONE),
+      no_telepon_idx: blindIndex(phone, PURPOSE.CUSTOMER_PHONE),
+      no_telepon_mask: maskPhone(phone),
+    });
+  }
+  try {
+    return withTransaction(d, () => {
+      if (!getUser(id)) throw notFound('user');
+      const sets = Object.keys(cols).map((k) => `${k} = :${k}`).join(', ');
+      d.prepare(`UPDATE transaction_users SET ${sets}, updated_at = :now WHERE id = :id`).run({ ...cols, now: nowIso(), id });
+      appendAudit(d, { requestId, actor, action: 'USER_UPDATE', entity: 'transaction_users', entityId: id, payload: v });
+      return { data: presentUser(getUser(id), false) };
+    });
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_PHONE', 'a user with this phone number already exists');
+    throw err;
+  }
+}
+
+function listRecords(query) {
+  const extra = [];
+  const from = query.get('from');
+  const to = query.get('to');
+  if (from) extra.push(['t.waktu_transaksi >= :from', { from }]);
+  if (to) extra.push(['t.waktu_transaksi < :to', { to }]);
+  for (const [col, key] of [['t.user_id', 'user_id'], ['t.jenis_aktivitas', 'jenis_aktivitas'], ['u.provinsi', 'provinsi'], ['u.kota_kabupaten', 'kota_kabupaten']]) {
+    const v = query.get(key);
+    if (v) extra.push([`${col} = :${key}`, { [key]: key === 'jenis_aktivitas' ? v.toUpperCase() : v }]);
+  }
+  const { where, params } = buildWhere(new URLSearchParams(), [], { extra });
+  const { limit, offset } = pagination(query, { defLimit: 100, maxLimit: 1000 });
+  const base = `FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id ${where}`;
+  // Every ledger row has a user, so the join only matters for counting when filtering on user columns.
+  const counted = where.includes('u.') ? base : `FROM gold_transactions t ${where}`;
+  const total = db().prepare(`SELECT COUNT(*) AS n ${counted}`).get(params).n;
+  const data = db().prepare(`
+    SELECT t.id, t.user_id, u.nama_user, u.provinsi, u.kota_kabupaten, u.kecamatan,
+           t.jenis_aktivitas, t.gramasi, t.nominal, t.waktu_transaksi,
+           CASE WHEN t.gramasi > 0 THEN ROUND(t.nominal / t.gramasi) END AS harga_per_gram
+    ${base} ORDER BY t.id DESC LIMIT :limit OFFSET :offset`).all({ ...params, limit, offset });
+  return { data, total, limit, offset };
+}
+
+export function createRecord(body, actor, requestId, { waktu = null } = {}) {
+  const v = validate(body, RECORD_SPEC);
+  v.gramasi = Math.round(v.gramasi * 10000) / 10000;
+  const d = db();
+  return withTransaction(d, () => {
+    if (!getUser(v.user_id)) throw notFound('user');
+    const r = d.prepare(`INSERT INTO gold_transactions (user_id, jenis_aktivitas, gramasi, nominal, request_id, waktu_transaksi)
+                         VALUES (?, ?, ?, ?, ?, ?)`).run(v.user_id, v.jenis_aktivitas, v.gramasi, v.nominal, requestId ?? null, waktu ?? nowIso());
+    const flag = v.jenis_aktivitas === 'JUAL_EMAS' ? 'status_jual' : 'status_beli';
+    d.prepare(`UPDATE transaction_users SET ${flag} = 1, updated_at = ? WHERE id = ?`).run(nowIso(), v.user_id);
+    const id = Number(r.lastInsertRowid);
+    appendAudit(d, { requestId, actor, action: v.jenis_aktivitas, entity: 'gold_transactions', entityId: id, payload: v });
+    const row = d.prepare('SELECT * FROM gold_transactions WHERE id = ?').get(id);
+    return { status: 201, body: { data: { ...row, harga_per_gram: Math.round(row.nominal / row.gramasi) } } };
+  });
+}
+
+let statsCache = null;
+
+/**
+ * Aggregating the whole ledger is the most expensive read, so the result is kept until
+ * something is written. Every write appends to audit_trail, which makes its head a version number.
+ */
+function stats() {
+  const d = db();
+  const version = d.prepare('SELECT COALESCE(MAX(id), 0) AS v FROM audit_trail').get().v;
+  if (statsCache?.version === version) return statsCache.value;
+  const value = computeStats(d);
+  statsCache = { version, value };
+  return value;
+}
+
+function computeStats(d) {
+  return {
+    byAktivitas: d.prepare(`SELECT jenis_aktivitas AS key, COUNT(*) AS count, ROUND(SUM(gramasi), 4) AS gramasi, SUM(nominal) AS nominal
+                            FROM gold_transactions GROUP BY jenis_aktivitas`).all(),
+    byProvinsi: d.prepare(`
+      SELECT u.provinsi AS key, COUNT(DISTINCT u.id) AS users,
+             SUM(t.jenis_aktivitas='JUAL_EMAS') AS jual, SUM(t.jenis_aktivitas='BELI_EMAS') AS beli,
+             SUM(t.jenis_aktivitas='HANYA_DAFTAR') AS daftar,
+             ROUND(SUM(t.gramasi), 4) AS gramasi, SUM(t.nominal) AS nominal
+      FROM transaction_users u LEFT JOIN gold_transactions t ON t.user_id = u.id
+      GROUP BY u.provinsi ORDER BY nominal DESC`).all(),
+  };
+}
+
+export function handle({ method, segments, query, body, actor, requestId }) {
+  const [resource, idStr, sub] = segments;
+  if (resource === 'users') {
+    if (!idStr) {
+      if (method === 'GET') return listUsers(query, actor);
+      if (method === 'POST') return registerUser(body, actor, requestId);
+    } else {
+      const id = parseId(idStr);
+      if (method === 'GET' && sub === 'transactions') {
+        query.set('user_id', String(id));
+        return listRecords(query);
+      }
+      if (method === 'GET' && !sub) {
+        const u = getUser(id);
+        if (!u) throw notFound('user');
+        return { data: presentUser(u, wantsReveal(query, actor)) };
+      }
+      if ((method === 'PATCH' || method === 'PUT') && !sub) return updateUser(id, body, actor, requestId);
+    }
+    throw new HttpError(405, 'METHOD_NOT_ALLOWED', `${method} not allowed`);
+  }
+  if (resource === 'records') {
+    if (idStr) {
+      if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'ledger is append-only');
+      const row = db().prepare('SELECT * FROM gold_transactions WHERE id = ?').get(parseId(idStr));
+      if (!row) throw notFound('transaction');
+      return { data: row };
+    }
+    if (method === 'GET') return listRecords(query);
+    if (method === 'POST') return createRecord(body, actor, requestId);
+    throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'ledger is append-only');
+  }
+  if (resource === 'stats' && method === 'GET') return stats();
+  if (resource === 'audit' && method === 'GET') {
+    if (actor.role !== 'admin') throw forbidden('audit trail is admin-only');
+    if (idStr === 'verify') return verifyAuditChain();
+    const { limit, offset } = pagination(query, { defLimit: 100, maxLimit: 1000 });
+    return { data: db().prepare('SELECT * FROM audit_trail ORDER BY id DESC LIMIT ? OFFSET ?').all(limit, offset) };
+  }
+  throw notFound('route');
+}
+
+export function summary() {
+  const d = db();
+  const s = stats();
+  return {
+    totalUsers: d.prepare('SELECT COUNT(*) AS n FROM transaction_users').get().n,
+    totalRecords: d.prepare('SELECT COUNT(*) AS n FROM gold_transactions').get().n,
+    usersByStatus: d.prepare(`SELECT SUM(status_jual) AS pernah_jual, SUM(status_beli) AS pernah_beli,
+                               SUM(status_jual = 0 AND status_beli = 0) AS hanya_daftar FROM transaction_users`).get(),
+    byAktivitas: s.byAktivitas,
+    byProvinsi: s.byProvinsi,
+    last24h: d.prepare(`SELECT jenis_aktivitas AS key, COUNT(*) AS count, SUM(nominal) AS nominal FROM gold_transactions
+                        WHERE waktu_transaksi >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day') GROUP BY jenis_aktivitas`).all(),
+    recent: d.prepare(`SELECT t.id, u.nama_user, u.kota_kabupaten, t.jenis_aktivitas, t.gramasi, t.nominal, t.waktu_transaksi
+                       FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id ORDER BY t.id DESC LIMIT 10`).all(),
+  };
+}

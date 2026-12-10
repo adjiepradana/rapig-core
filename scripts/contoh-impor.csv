@@ -1,0 +1,4 @@
+nip,nama,jabatan,cabang,provinsi,kota,kecamatan,asal_kota,nik,no_telepon,jenis_transaksi,gramasi,nominal,tanggal
+FO90001,Contoh Kasir,Kasir,Raja Emas Tebet,DKI Jakarta,Jakarta Selatan,Tebet,,,,,,,
+BO90001,Contoh Staf,Finance,,,,,Kota Depok,3200000000000001,,,,,
+,Contoh Nasabah,,,Bali,Kota Denpasar,Denpasar Selatan,,,081200000001,beli,"2,5",Rp 6.000.000,05/01/2026

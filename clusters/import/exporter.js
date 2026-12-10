@@ -1,0 +1,49 @@
+// Rows for download, using column names the importer understands, so an export can be re-imported.
+// Without `sensitive`, phone numbers are masked and backoffice private data is left out
+// (such a file is for reporting; it cannot restore the database).
+import { getDb } from '../dbManager.js';
+import { decrypt, decryptJson, PURPOSE } from '../cryptoVault.js';
+import { HttpError } from '../handlers/common.js';
+
+const yesNo = (v) => (v ? 'ya' : 'tidak');
+
+const DATASETS = {
+  frontoffice: () => getDb('frontoffice').prepare('SELECT * FROM frontoffice_employees ORDER BY id').all()
+    .map((r) => ({
+      klaster: 'frontoffice', nip: r.nip, nama: r.nama_lengkap, jabatan: r.jenis_pekerjaan, cabang: r.cabang_toko,
+      provinsi: r.provinsi, kota: r.kota, kecamatan: r.kecamatan, status: r.status_aktif ? 'aktif' : 'nonaktif',
+    })),
+  backoffice: (sensitive) => getDb('backoffice').prepare('SELECT * FROM backoffice_employees ORDER BY id').all()
+    .map((r) => ({
+      klaster: 'backoffice', nip: r.nip, nama: r.nama_lengkap, divisi: r.divisi, asal_kota: r.asal_kota_kabupaten,
+      ...(sensitive && r.data_sensitif_enc ? decryptJson(r.data_sensitif_enc, PURPOSE.BACKOFFICE_PII) : {}),
+    })),
+  nasabah: (sensitive) => getDb('transactions').prepare('SELECT * FROM transaction_users ORDER BY id').all()
+    .map((r) => ({
+      klaster: 'transaksi', nama: r.nama_user,
+      no_telepon: sensitive ? decrypt(r.no_telepon, PURPOSE.CUSTOMER_PHONE) : r.no_telepon_mask,
+      provinsi: r.provinsi, kota: r.kota_kabupaten, kecamatan: r.kecamatan,
+      pernah_jual: yesNo(r.status_jual), pernah_beli: yesNo(r.status_beli), status_transaksi: yesNo(r.transaksi_lama),
+      tanggal_daftar: r.created_at,
+    })),
+  transaksi: (sensitive) => getDb('transactions').prepare(`
+      SELECT u.nama_user, u.no_telepon, u.no_telepon_mask, u.provinsi, u.kota_kabupaten, u.kecamatan,
+             t.jenis_aktivitas, t.gramasi, t.nominal, t.waktu_transaksi
+      FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id
+      WHERE t.jenis_aktivitas <> 'HANYA_DAFTAR' ORDER BY t.id`).all()
+    .map((r) => ({
+      klaster: 'transaksi', nama: r.nama_user,
+      no_telepon: sensitive ? decrypt(r.no_telepon, PURPOSE.CUSTOMER_PHONE) : r.no_telepon_mask,
+      provinsi: r.provinsi, kota: r.kota_kabupaten, kecamatan: r.kecamatan,
+      jenis_transaksi: r.jenis_aktivitas, gramasi: r.gramasi, nominal: r.nominal, tanggal: r.waktu_transaksi,
+    })),
+};
+
+/** { name: rows[] } for one dataset, or all of them ("semua"; customers come before their transactions). */
+export function exportData(dataset, { sensitive = false } = {}) {
+  const names = dataset === 'semua' ? Object.keys(DATASETS) : [dataset];
+  if (!names.every((n) => Object.hasOwn(DATASETS, n))) {
+    throw new HttpError(400, 'INVALID_DATASET', `dataset must be one of ${Object.keys(DATASETS).join(', ')}, semua`);
+  }
+  return Object.fromEntries(names.map((n) => [n, DATASETS[n](sensitive)]));
+}

@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "updatedAt": null,
+  "global": {
+    "timezone": "Asia/Jakarta",
+    "trustProxy": false,
+    "maxClockSkewMs": 300000,
+    "rateLimit": {
+      "windowMs": 60000,
+      "max": 600
+    }
+  },
+  "clusters": {
+    "frontoffice": {
+      "enabled": true,
+      "timeoutMs": 2500,
+      "maxUploadBytes": 524288,
+      "ingressBytesPerSec": 0,
+      "bandwidthBytesPerSec": 0,
+      "operatingHours": {
+        "enabled": true,
+        "start": "08:00",
+        "end": "21:00"
+      },
+      "ipWhitelist": [],
+      "auth": [
+        "apikey",
+        "jwt"
+      ],
+      "requireNonce": true,
+      "rateLimit": {
+        "windowMs": 60000,
+        "max": 300
+      }
+    },
+    "backoffice": {
+      "enabled": true,
+      "timeoutMs": 10000,
+      "maxUploadBytes": 1048576,
+      "ingressBytesPerSec": 0,
+      "bandwidthBytesPerSec": 1048576,
+      "operatingHours": {
+        "enabled": false,
+        "start": "00:00",
+        "end": "24:00"
+      },
+      "ipWhitelist": [
+        "127.0.0.1/32",
+        "::1",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16"
+      ],
+      "auth": [
+        "jwt"
+      ],
+      "requireNonce": false,
+      "rateLimit": {
+        "windowMs": 60000,
+        "max": 120
+      }
+    },
+    "transactions": {
+      "enabled": true,
+      "timeoutMs": 3000,
+      "maxUploadBytes": 1048576,
+      "ingressBytesPerSec": 0,
+      "bandwidthBytesPerSec": 262144,
+      "operatingHours": {
+        "enabled": false,
+        "start": "00:00",
+        "end": "24:00"
+      },
+      "ipWhitelist": [],
+      "auth": [
+        "apikey",
+        "jwt"
+      ],
+      "requireNonce": true,
+      "rateLimit": {
+        "windowMs": 60000,
+        "max": 600
+      }
+    }
+  }
+}

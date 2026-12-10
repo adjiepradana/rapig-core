@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Raja Emas Indonesia — Control Plane</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <!-- Login -->
+  <section id="login-view" class="login" hidden>
+    <form id="login-form" class="card login-card">
+      <div class="brand brand-lg"><div><strong>Raja Emas Indonesia</strong><small>API Gateway Control Plane</small></div></div>
+      <label>Username <input name="username" autocomplete="username" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary" type="submit">Masuk</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </section>
+
+  <!-- App -->
+  <div id="app-view" class="layout" hidden>
+    <aside class="sidebar">
+      <div class="brand"><div><strong>Raja Emas</strong><small>Control Plane</small></div></div>
+      <nav id="nav">
+        <button data-tab="overview" class="active"><span class="icon" aria-hidden="true">&#xf625;</span>Ringkasan</button>
+        <button data-tab="policies"><span class="icon" aria-hidden="true">&#xf1de;</span>Kebijakan</button>
+        <button data-tab="frontoffice"><span class="icon" aria-hidden="true">&#xf788;</span>Frontoffice</button>
+        <button data-tab="backoffice"><span class="icon" aria-hidden="true">&#xf508;</span>Backoffice</button>
+        <button data-tab="transactions"><span class="icon" aria-hidden="true">&#xf51e;</span>Transaksi</button>
+        <button data-tab="nasabah"><span class="icon" aria-hidden="true">&#xf0c0;</span>Nasabah</button>
+        <button data-tab="wilayah"><span class="icon" aria-hidden="true">&#xf5a0;</span>Wilayah</button>
+        <button data-tab="access"><span class="icon" aria-hidden="true">&#xf084;</span>Akses</button>
+        <div class="nav-bottom">
+          <button data-tab="import"><span class="icon" aria-hidden="true">&#xf1c0;</span>Data</button>
+          <button data-tab="logs"><span class="icon" aria-hidden="true">&#xf46d;</span>Log</button>
+        </div>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="services" class="services"></div>
+        <div class="who"><span id="whoami"></span> <button id="logout" class="link">Keluar</button></div>
+      </div>
+    </aside>
+
+    <main>
+      <div id="toast" class="toast" role="status" hidden></div>
+
+      <!-- Overview -->
+      <section data-panel="overview">
+        <header class="page-head">
+          <h1>Ringkasan Live</h1>
+          <span class="muted">Telemetri Gateway via SSE · <span id="sse-state" class="pill">menghubungkan…</span> · kebijakan <span id="policy-version" class="pill">v?</span></span>
+        </header>
+        <div id="kpi-clusters" class="grid-3"></div>
+        <div class="grid-3 charts">
+          <figure class="card chart-card" id="chart-rps"></figure>
+          <figure class="card chart-card" id="chart-latency"></figure>
+          <figure class="card chart-card" id="chart-bandwidth"></figure>
+        </div>
+        <h2>Transaksi Emas</h2>
+        <div id="kpi-tx" class="grid-4"></div>
+        <div class="card">
+          <h3>Transaksi terbaru</h3>
+          <div class="table-wrap"><table id="recent-tx"></table></div>
+        </div>
+      </section>
+
+      <!-- Policies -->
+      <section data-panel="policies" hidden>
+        <header class="page-head">
+          <h1>Kebijakan Gateway</h1>
+          <span class="muted">Disimpan ke <code>config/policies.json</code> dan diterapkan langsung (IPC + fs.watch) tanpa restart.</span>
+        </header>
+        <form id="policy-form">
+          <div class="card">
+            <h3>Global</h3>
+            <div class="form-grid">
+              <label>Zona waktu <input name="global.timezone"></label>
+              <label>Maks. selisih jam (ms) <input name="global.maxClockSkewMs" type="number" min="1000"></label>
+              <label>Rate limit per IP — jendela (ms) <input name="global.rateLimit.windowMs" type="number" min="1000"></label>
+              <label>Rate limit per IP — maks. request <input name="global.rateLimit.max" type="number" min="1"></label>
+              <label class="check"><input name="global.trustProxy" type="checkbox"> Percayai X-Forwarded-For</label>
+            </div>
+          </div>
+          <div id="policy-clusters" class="grid-3"></div>
+          <div class="actions">
+            <button class="btn primary" type="submit">Simpan &amp; terapkan</button>
+            <button class="btn" type="button" id="policy-reload">Muat ulang</button>
+            <span id="policy-status" class="muted"></span>
+          </div>
+        </form>
+      </section>
+
+      <!-- Frontoffice -->
+      <section data-panel="frontoffice" hidden>
+        <header class="page-head"><h1>Karyawan Frontoffice</h1><span class="muted">frontoffice.db · cabang toko</span></header>
+        <form class="card filters" id="fo-filters">
+          <input name="q" placeholder="Cari nama / NIP">
+          <select name="jenis_pekerjaan"><option value="">Semua pekerjaan</option><option value="kasir">Kasir</option><option value="penaksir">Penaksir</option><option value="kepala_toko">Kepala toko</option></select>
+          <input name="cabang_toko" placeholder="Cabang toko" list="dl-cabang">
+          <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
+          <input name="kota" placeholder="Kota">
+          <input name="kecamatan" placeholder="Kecamatan">
+          <select name="status_aktif"><option value="">Semua status</option><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
+          <button class="btn primary">Terapkan</button>
+        </form>
+        <div class="grid-2-1">
+          <div class="card"><div class="table-wrap"><table id="fo-table"></table></div><div class="pager" id="fo-pager"></div></div>
+          <div class="card">
+            <div class="row-between"><h3>Rekap</h3>
+              <select id="fo-group"><option value="provinsi">per provinsi</option><option value="kota">per kota</option><option value="kecamatan">per kecamatan</option><option value="cabang_toko">per cabang</option><option value="jenis_pekerjaan">per jenis pekerjaan</option></select>
+            </div>
+            <div id="fo-stats" class="bars"></div>
+          </div>
+        </div>
+        <details class="card">
+          <summary>Tambah karyawan frontoffice</summary>
+          <form id="fo-create" class="form-grid">
+            <label>NIP <input name="nip" required></label>
+            <label>Nama lengkap <input name="nama_lengkap" required></label>
+            <label>Jenis pekerjaan <select name="jenis_pekerjaan"><option value="kasir">Kasir</option><option value="penaksir">Penaksir</option><option value="kepala_toko">Kepala toko</option></select></label>
+            <label>Cabang toko <input name="cabang_toko" required list="dl-cabang"></label>
+            <label>Provinsi <input name="provinsi" required list="dl-provinsi"></label>
+            <label>Kota <input name="kota" required></label>
+            <label>Kecamatan <input name="kecamatan" required></label>
+            <div class="actions"><button class="btn primary">Simpan</button></div>
+          </form>
+        </details>
+      </section>
+
+      <!-- Backoffice -->
+      <section data-panel="backoffice" hidden>
+        <header class="page-head"><h1>Karyawan Backoffice</h1><span class="muted">backoffice.db · kantor pusat · data pribadi terenkripsi AES-256-GCM</span></header>
+        <form class="card filters" id="bo-filters">
+          <input name="q" placeholder="Cari nama / NIP">
+          <select name="divisi"><option value="">Semua divisi</option><option>HRD</option><option>FINANCE</option><option>AUDIT</option><option>IT</option><option>LEGAL</option></select>
+          <input name="asal_kota_kabupaten" placeholder="Asal kota / kabupaten">
+          <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan data sensitif (didekripsi)</label>
+          <button class="btn primary">Terapkan</button>
+        </form>
+        <div class="grid-2-1">
+          <div class="card"><div class="table-wrap"><table id="bo-table"></table></div><div class="pager" id="bo-pager"></div></div>
+          <div class="card">
+            <div class="row-between"><h3>Rekap</h3>
+              <select id="bo-group"><option value="divisi">per divisi</option><option value="asal_kota_kabupaten">per asal kota/kabupaten</option></select>
+            </div>
+            <div id="bo-stats" class="bars"></div>
+          </div>
+        </div>
+        <details class="card">
+          <summary>Tambah karyawan backoffice</summary>
+          <form id="bo-create" class="form-grid">
+            <label>NIP <input name="nip" required></label>
+            <label>Nama lengkap <input name="nama_lengkap" required></label>
+            <label>Divisi <select name="divisi"><option>HRD</option><option>FINANCE</option><option>AUDIT</option><option>IT</option><option>LEGAL</option></select></label>
+            <label>Asal kota / kabupaten <input name="asal_kota_kabupaten" required></label>
+            <label>NIK (sensitif) <input name="nik"></label>
+            <label>Alamat (sensitif) <input name="alamat"></label>
+            <label>No. rekening (sensitif) <input name="no_rekening"></label>
+            <div class="actions"><button class="btn primary">Simpan</button></div>
+          </form>
+        </details>
+      </section>
+
+      <!-- Transactions -->
+      <section data-panel="transactions" hidden>
+        <header class="page-head"><h1>Transaksi Emas</h1><span class="muted">transactions.db · ledger append-only · audit trail berantai SHA-256</span></header>
+        <div class="card filters">
+          <form id="tx-filters" class="filters-inline">
+            <select name="jenis_aktivitas"><option value="">Semua aktivitas</option><option value="BELI_EMAS">Beli emas</option><option value="JUAL_EMAS">Jual emas</option><option value="HANYA_DAFTAR">Hanya daftar</option></select>
+            <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
+            <input name="kota_kabupaten" placeholder="Kota / kabupaten">
+            <input name="from" type="date" title="Dari tanggal">
+            <input name="to" type="date" title="Sampai tanggal (eksklusif)">
+            <button class="btn primary">Terapkan</button>
+          </form>
+          <button class="btn" id="audit-verify">Verifikasi audit trail</button>
+          <span id="audit-result" class="muted"></span>
+        </div>
+        <div class="card"><h3>Riwayat transaksi</h3><div class="table-wrap"><table id="tx-table"></table></div><div class="pager" id="tx-pager"></div></div>
+        <div class="card">
+          <div class="row-between"><h3>Nasabah</h3>
+            <form id="tu-filters" class="filters-inline">
+              <input name="q" placeholder="Cari nama">
+              <input name="no_telepon" placeholder="No. telepon (cari persis)">
+              <select name="status"><option value="">Semua</option><option value="jual">Pernah jual</option><option value="beli">Pernah beli</option></select>
+              <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan no. telepon</label>
+              <button class="btn">Cari</button>
+            </form>
+          </div>
+          <div class="table-wrap"><table id="tu-table"></table></div><div class="pager" id="tu-pager"></div>
+        </div>
+        <div class="grid-2">
+          <details class="card">
+            <summary>Daftarkan nasabah (HANYA_DAFTAR)</summary>
+            <form id="tu-create" class="form-grid">
+              <label>Nama <input name="nama_user" required></label>
+              <label>No. telepon <input name="no_telepon" required placeholder="08…"></label>
+              <label>Provinsi <input name="provinsi" required list="dl-provinsi"></label>
+              <label>Kota / kabupaten <input name="kota_kabupaten" required></label>
+              <label>Kecamatan <input name="kecamatan" required></label>
+              <div class="actions"><button class="btn primary">Daftarkan</button></div>
+            </form>
+          </details>
+          <details class="card">
+            <summary>Catat transaksi jual / beli</summary>
+            <form id="tx-create" class="form-grid">
+              <label>ID nasabah <input name="user_id" type="number" min="1" required></label>
+              <label>Aktivitas <select name="jenis_aktivitas"><option value="BELI_EMAS">Beli emas</option><option value="JUAL_EMAS">Jual emas</option></select></label>
+              <label>Gramasi (g) <input name="gramasi" type="number" step="0.001" min="0.001" required></label>
+              <label>Nominal (Rp) <input name="nominal" type="number" min="1" required></label>
+              <div class="actions"><button class="btn primary">Catat</button></div>
+            </form>
+          </details>
+        </div>
+      </section>
+
+      <!-- Nasabah -->
+      <section data-panel="nasabah" hidden>
+        <header class="page-head"><h1>Nasabah</h1><span class="muted">dikelompokkan per kota/kabupaten, kecamatan, dan status transaksi</span></header>
+        <form class="card filters" id="ns-filters">
+          <input name="q" placeholder="Cari nama">
+          <input name="kota" placeholder="Kota / kabupaten">
+          <input name="kecamatan" placeholder="Kecamatan">
+          <select name="transaksi"><option value="">Semua status</option><option value="ya">Transaksi</option><option value="tidak">Belum transaksi</option></select>
+          <button class="btn primary">Terapkan</button>
+          <button class="btn" type="button" id="ns-import">Import data</button>
+        </form>
+        <div class="card">
+          <div class="row-between"><h3>Kelompok</h3>
+            <select id="ns-group"><option value="kota">per kota/kabupaten</option><option value="kecamatan">per kecamatan</option><option value="transaksi">total transaksi / belum</option></select>
+          </div>
+          <div class="table-wrap"><table id="ns-cluster"></table></div>
+        </div>
+        <div class="card"><h3>Daftar nasabah</h3><div class="table-wrap"><table id="ns-table"></table></div><div class="pager" id="ns-pager"></div></div>
+      </section>
+
+      <!-- Import -->
+      <section data-panel="import" hidden>
+        <header class="page-head"><h1>Import &amp; Export</h1><span class="muted">import: CSV, JSON, atau SQLite · maks. 20 MB / 50.000 baris · otomatis dikelompokkan ke klaster</span></header>
+        <div class="card">
+          <h3>Export database</h3>
+          <form id="export-form" class="filters">
+            <select name="dataset"><option value="nasabah">Nasabah</option><option value="transaksi">Transaksi</option><option value="frontoffice">Frontoffice</option><option value="backoffice">Backoffice</option><option value="semua">Semua data (JSON)</option></select>
+            <select name="format"><option value="csv">CSV (Excel)</option><option value="json">JSON</option></select>
+            <label class="check"><input type="checkbox" name="sensitive" value="1"> Sertakan data sensitif</label>
+            <button class="btn primary">Unduh</button>
+          </form>
+          <p class="muted">Tanpa data sensitif, nomor telepon disamarkan sehingga berkas tidak bisa diimpor kembali. Centang untuk backup atau pindah database.</p>
+        </div>
+        <div class="card">
+          <h3>Import data</h3>
+          <form id="import-form" class="filters">
+            <input type="file" name="file" accept=".csv,.tsv,.txt,.json,.db,.sqlite,.sqlite3" required>
+            <button class="btn primary">Pratinjau</button>
+          </form>
+          <p class="muted">Pratinjau tidak menyimpan apa pun. Data baru ditulis setelah tombol impor ditekan.</p>
+        </div>
+        <div id="import-result" hidden>
+          <p id="import-summary"></p>
+          <div id="import-clusters" class="grid-3"></div>
+          <div class="card" id="import-errors-card"><h3>Baris bermasalah (maks. 100, tidak diimpor)</h3><div class="table-wrap"><table id="import-errors"></table></div></div>
+          <div class="actions"><button class="btn primary" id="import-commit" type="button">Impor sekarang</button></div>
+        </div>
+        <details class="card">
+          <summary>Kolom yang dikenali</summary>
+          <p><strong>Frontoffice</strong> (jabatan kasir / penaksir / kepala toko): <code>nip, nama, jabatan, cabang, provinsi, kota, kecamatan, status</code></p>
+          <p><strong>Backoffice</strong> (divisi HRD / Finance / Audit / IT / Legal): <code>nip, nama, divisi, asal_kota</code>; sensitif (dienkripsi): <code>nik, alamat, no_rekening, npwp, gaji, no_telepon</code></p>
+          <p><strong>Transaksi</strong>: <code>nama, no_telepon, provinsi, kota, kecamatan, jenis_transaksi, gramasi, nominal, tanggal</code> (jual/beli wajib bertanggal)</p>
+          <p><strong>Migrasi nasabah</strong>: <code>nama, no_telepon, kota, kecamatan</code>, opsional <code>provinsi, status_transaksi, pernah_jual, pernah_beli</code> (ya / tidak)</p>
+          <p class="muted">Kolom <code>klaster</code> (frontoffice / backoffice / transaksi) boleh ditambahkan untuk menentukan tujuan secara eksplisit. NIP, nomor telepon, atau transaksi yang sudah ada akan dilewati.</p>
+        </details>
+      </section>
+
+      <!-- Wilayah -->
+      <section data-panel="wilayah" hidden>
+        <header class="page-head"><h1>Analitik Wilayah</h1><span class="muted">Agregasi read-only dari <code>/internal/analytics/summary</code> · diperbarui tiap 5 detik</span></header>
+        <div class="card"><h3>Rekap per provinsi (karyawan frontoffice &amp; nasabah)</h3><div class="table-wrap"><table id="wilayah-table"></table></div></div>
+        <div class="grid-3">
+          <div class="card"><h3>Nominal transaksi per provinsi (Rp)</h3><div id="bar-nominal" class="bars"></div></div>
+          <div class="card"><h3>Karyawan frontoffice per jenis pekerjaan</h3><div id="bar-jenis" class="bars"></div></div>
+          <div class="card"><h3>Karyawan backoffice per divisi</h3><div id="bar-divisi" class="bars"></div></div>
+          <div class="card"><h3>Karyawan per cabang toko</h3><div id="bar-cabang" class="bars"></div></div>
+          <div class="card"><h3>Backoffice per asal kota/kabupaten</h3><div id="bar-asal" class="bars"></div></div>
+          <div class="card"><h3>Aktivitas nasabah (jumlah)</h3><div id="bar-aktivitas" class="bars"></div></div>
+        </div>
+      </section>
+
+      <!-- Access -->
+      <section data-panel="access" hidden>
+        <header class="page-head"><h1>API Key &amp; Pengguna</h1><span class="muted">control.db · kunci disimpan sebagai hash SHA-256, secret HMAC terenkripsi</span></header>
+        <div class="card">
+          <h3>Buat API key cabang</h3>
+          <form id="key-create" class="form-grid">
+            <label>Label <input name="label" required placeholder="Aplikasi kasir cabang …"></label>
+            <label>Cabang toko (binding) <input name="cabang_toko" list="dl-cabang" placeholder="kosongkan = semua cabang"></label>
+            <fieldset class="check-group"><legend>Cakupan klaster</legend>
+              <label class="check"><input type="checkbox" name="scopes" value="frontoffice" checked> frontoffice</label>
+              <label class="check"><input type="checkbox" name="scopes" value="transactions" checked> transactions</label>
+              <label class="check"><input type="checkbox" name="scopes" value="backoffice"> backoffice</label>
+            </fieldset>
+            <div class="actions"><button class="btn primary">Buat kunci</button></div>
+          </form>
+          <div id="key-secret" class="secret" hidden></div>
+        </div>
+        <div class="card"><h3>API key</h3><div class="table-wrap"><table id="keys-table"></table></div></div>
+        <div class="grid-2">
+          <div class="card"><h3>Pengguna (JWT)</h3><div class="table-wrap"><table id="users-table"></table></div></div>
+          <div class="card">
+            <h3>Tambah pengguna</h3>
+            <form id="user-create" class="form-grid">
+              <label>Username <input name="username" required></label>
+              <label>Password (min. 10) <input name="password" type="password" minlength="10" required></label>
+              <label>Peran <select name="role"><option value="backoffice">backoffice (klaster backoffice)</option><option value="admin">admin (semua klaster + dashboard)</option></select></label>
+              <div class="actions"><button class="btn primary">Tambah</button></div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- Logs -->
+      <section data-panel="logs" hidden>
+        <header class="page-head"><h1>Log &amp; Audit</h1></header>
+        <div class="card">
+          <div class="row-between"><h3>Request live</h3>
+            <label class="check"><input type="checkbox" id="live-errors-only"> Hanya error</label>
+          </div>
+          <div class="table-wrap tall"><table id="live-log"></table></div>
+        </div>
+        <div class="card">
+          <div class="row-between"><h3>Audit log (control.db)</h3>
+            <form id="audit-filters" class="filters-inline">
+              <select name="category"><option value="">Semua kategori</option><option value="gateway">gateway</option><option value="admin">admin</option><option value="auth">auth</option></select>
+              <select name="cluster"><option value="">Semua klaster</option><option>frontoffice</option><option>backoffice</option><option>transactions</option></select>
+              <label class="check"><input type="checkbox" name="errors" value="1"> status ≥ 400</label>
+              <button class="btn">Muat</button>
+            </form>
+          </div>
+          <div class="table-wrap tall"><table id="audit-table"></table></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <datalist id="dl-cabang"></datalist>
+  <datalist id="dl-provinsi"></datalist>
+  <div id="tooltip" class="tooltip" hidden></div>
+</body>
+</html>

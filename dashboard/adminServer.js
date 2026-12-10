@@ -1,0 +1,358 @@
+// Admin Dashboard & Control Plane (:3000)
+//  - static UI (public/index.html, style.css, app.js)
+//  - control REST API: policies, API keys, users, audit logs, analytics, cluster data browser
+//  - SSE stream /api/events: live telemetry from the Gateway (relayed by the master via IPC)
+// Binds to 127.0.0.1 by default; expose it only behind a VPN / reverse proxy.
+import http from 'node:http';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getDb } from '../clusters/dbManager.js';
+import { getSecrets } from '../shared/secrets.js';
+import { signJwt, verifyJwt } from '../shared/jwt.js';
+import { verifyPassword } from '../shared/passwords.js';
+import { loadPolicies, savePolicies, CLUSTERS } from '../shared/policies.js';
+import {
+  createApiKey, listApiKeys, revokeApiKey, createUser, listUsers, setUserDisabled, adminAudit,
+} from '../shared/controlStore.js';
+import { toCsv } from '../shared/csv.js';
+import { SlidingWindowLimiter } from '../gateway/middlewares/rateLimiter.js';
+
+const PORT = Number(process.env.DASHBOARD_PORT || 3000);
+const HOST = process.env.DASHBOARD_HOST || '127.0.0.1';
+const CLUSTER_BASE = `http://${process.env.CLUSTER_HOST || '127.0.0.1'}:${process.env.CLUSTER_PORT || 9001}`;
+const PUBLIC_DIR = fileURLToPath(new URL('./public/', import.meta.url));
+const ISSUER = 'raja-emas-dashboard';
+const SESSION_COOKIE = 're_session';
+const SESSION_TTL = 8 * 3600;
+const CSRF_HEADER = 'x-requested-with';
+const STATIC = {
+  '/': 'index.html', '/index.html': 'index.html', '/style.css': 'style.css', '/app.js': 'app.js', '/fonts/fa-menu.woff2': 'fonts/fa-menu.woff2',
+};
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.woff2': 'font/woff2' };
+const secrets = getSecrets();
+const loginLimiter = new SlidingWindowLimiter();
+
+class ApiError extends Error {
+  constructor(status, message, details) { super(message); this.status = status; this.details = details; }
+}
+
+/* ------------------------------------------------------------------ live state (fed by IPC) */
+
+const sseClients = new Set();
+const telemetryHistory = [];   // last 180 snapshots (3 minutes)
+const requestLog = [];         // last 300 request lines
+const serviceStatus = {};
+
+function broadcast(event, data) {
+  const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of sseClients) res.write(frame);
+}
+
+process.on('message', (msg) => {
+  switch (msg?.type) {
+    case 'telemetry':
+      telemetryHistory.push(msg.data);
+      if (telemetryHistory.length > 180) telemetryHistory.shift();
+      broadcast('telemetry', msg.data);
+      break;
+    case 'requests':
+      requestLog.push(...msg.data);
+      if (requestLog.length > 300) requestLog.splice(0, requestLog.length - 300);
+      broadcast('requests', msg.data);
+      break;
+    case 'policy:applied':
+      broadcast('policy', { version: msg.version, source: msg.source, appliedAt: new Date().toISOString() });
+      break;
+    case 'service:status':
+      serviceStatus[msg.service] = { status: msg.status, pid: msg.pid, at: new Date().toISOString(), restarts: msg.restarts };
+      broadcast('services', serviceStatus);
+      break;
+    case 'shutdown':
+      shutdown();
+      break;
+  }
+});
+
+// Push gold-transaction analytics periodically while someone is watching.
+setInterval(async () => {
+  if (!sseClients.size) return;
+  try { broadcast('analytics', await clusterFetch('GET', '/internal/analytics/summary')); }
+  catch (err) { broadcast('analytics-error', { message: err.message }); }
+}, 5000).unref();
+setInterval(() => { for (const res of sseClients) res.write(': ping\n\n'); }, 15000).unref();
+
+/* ------------------------------------------------------------------ helpers */
+
+async function clusterFetch(method, path, { body, raw, actor = 'dashboard', timeoutMs = 10_000 } = {}) {
+  const res = await fetch(CLUSTER_BASE + path, {
+    method,
+    headers: {
+      'x-internal-token': secrets.internalToken,
+      'x-actor-id': `dashboard:${actor}`,
+      'x-actor-type': 'dashboard',
+      'x-actor-role': 'admin',
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
+    body: raw ?? (body !== undefined ? JSON.stringify(body) : undefined),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, json?.error?.message ?? `cluster responded ${res.status}`, json?.error?.details);
+  return json;
+}
+
+function sendJson(res, status, payload, headers = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store', ...headers });
+  res.end(body);
+}
+
+function readRaw(req, max) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > max) { reject(new ApiError(413, 'body too large')); req.destroy(); } else chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJson(req, max = 256 * 1024) {
+  const buf = await readRaw(req, max);
+  if (!buf.length) return {};
+  try { return JSON.parse(buf.toString('utf8')); } catch { throw new ApiError(400, 'invalid JSON'); }
+}
+
+function parseCookies(header = '') {
+  const out = {};
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function session(req) {
+  const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+  if (!token) return null;
+  try {
+    const p = verifyJwt(token, secrets.jwtSecret, { issuer: ISSUER });
+    return p.role === 'admin' ? p : null;
+  } catch { return null; }
+}
+
+const clientIp = (req) => (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
+const cookie = (value, maxAge) =>
+  `${SESSION_COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${process.env.DASHBOARD_SECURE_COOKIE === '1' ? '; Secure' : ''}`;
+
+/* ------------------------------------------------------------------ routes */
+
+async function api(req, res, path, query, user) {
+  const seg = path.split('/').filter(Boolean).slice(1); // drop "api"
+  const [a, b, c] = seg;
+  const M = req.method;
+
+  if (a === 'me' && M === 'GET') return sendJson(res, 200, { username: user.sub, role: user.role, exp: user.exp });
+
+  if (a === 'logout' && M === 'POST') return sendJson(res, 200, { ok: true }, { 'set-cookie': cookie('', 0) });
+
+  if (a === 'events' && M === 'GET') {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no',
+    });
+    res.write('retry: 3000\n\n');
+    res.write(`event: bootstrap\ndata: ${JSON.stringify({ telemetry: telemetryHistory, requests: requestLog.slice(-100), services: serviceStatus })}\n\n`);
+    sseClients.add(res);
+    req.on('close', () => sseClients.delete(res));
+    clusterFetch('GET', '/internal/analytics/summary').then((d) => res.write(`event: analytics\ndata: ${JSON.stringify(d)}\n\n`)).catch(() => {});
+    return;
+  }
+
+  if (a === 'policies') {
+    if (M === 'GET') return sendJson(res, 200, loadPolicies());
+    if (M === 'PUT') {
+      const body = await readJson(req);
+      const current = loadPolicies();
+      if (body.version !== current.version) {
+        throw new ApiError(409, `policies changed meanwhile (server v${current.version}, yours v${body.version}); reload first`);
+      }
+      let saved;
+      try { saved = savePolicies(body); } catch (err) { throw new ApiError(422, err.message, err.errors); }
+      process.send?.({ type: 'policy:update', policies: saved }); // master relays to the Gateway
+      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'POLICY_UPDATE', detail: { version: saved.version } });
+      broadcast('policy', { version: saved.version, source: 'dashboard', savedBy: user.sub });
+      return sendJson(res, 200, saved);
+    }
+  }
+
+  if (a === 'analytics' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/analytics/summary'));
+
+  if (a === 'audit' && M === 'GET') {
+    const limit = Math.min(Math.max(parseInt(query.get('limit') ?? '200', 10) || 200, 1), 1000);
+    const where = [];
+    const params = [];
+    for (const col of ['category', 'cluster', 'actor']) {
+      const v = query.get(col);
+      if (v) { where.push(`${col} = ?`); params.push(v); }
+    }
+    if (query.get('errors') === '1') where.push('status >= 400');
+    const rows = getDb('control').prepare(
+      `SELECT * FROM audit_logs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`,
+    ).all(...params, limit);
+    return sendJson(res, 200, { data: rows });
+  }
+
+  if (a === 'keys') {
+    if (!b && M === 'GET') return sendJson(res, 200, { data: listApiKeys() });
+    if (!b && M === 'POST') {
+      const body = await readJson(req);
+      let created;
+      try { created = createApiKey({ label: body.label, cabangToko: body.cabang_toko, scopes: body.scopes }); }
+      catch (err) { throw new ApiError(422, err.message); }
+      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_CREATE', detail: { keyId: created.keyId, cabang: created.cabangToko, scopes: created.scopes } });
+      return sendJson(res, 201, { ...created, notice: 'Store apiKey and hmacSecret now — they are never shown again.' });
+    }
+    if (b && c === 'revoke' && M === 'POST') {
+      const ok = revokeApiKey(Number(b));
+      if (!ok) throw new ApiError(404, 'key not found or already revoked');
+      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_REVOKE', detail: { id: Number(b) } });
+      return sendJson(res, 200, { ok: true });
+    }
+  }
+
+  if (a === 'users') {
+    if (!b && M === 'GET') return sendJson(res, 200, { data: listUsers() });
+    if (!b && M === 'POST') {
+      const body = await readJson(req);
+      let created;
+      try { created = createUser(body); } catch (err) {
+        throw new ApiError(/UNIQUE/.test(err.message) ? 409 : 422, /UNIQUE/.test(err.message) ? 'username already exists' : err.message);
+      }
+      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'USER_CREATE', detail: { username: created.username, role: created.role } });
+      return sendJson(res, 201, created);
+    }
+    if (b && (c === 'disable' || c === 'enable') && M === 'POST') {
+      if (!setUserDisabled(Number(b), c === 'disable')) throw new ApiError(404, 'user not found');
+      adminAudit({ actor: user.sub, ip: clientIp(req), action: `USER_${c.toUpperCase()}`, detail: { id: Number(b) } });
+      return sendJson(res, 200, { ok: true });
+    }
+  }
+
+  // Download: ?dataset=frontoffice|backoffice|nasabah|transaksi|semua&format=csv|json[&sensitive=1]
+  if (a === 'export' && !b && M === 'GET') {
+    const dataset = query.get('dataset') ?? '';
+    const format = query.get('format') === 'json' ? 'json' : 'csv';
+    const sensitive = query.get('sensitive') === '1';
+    if (dataset === 'semua' && format === 'csv') throw new ApiError(422, 'export semua data hanya dalam format JSON');
+    const out = await clusterFetch('GET', `/internal/export?${new URLSearchParams({ dataset, sensitive: sensitive ? 1 : 0 })}`, { actor: user.sub, timeoutMs: 120_000 });
+    const rows = Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.length]));
+    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_EXPORT', detail: { dataset, format, sensitive, rows } });
+    const body = format === 'json' ? JSON.stringify(out, null, 2) : toCsv(out[dataset]);
+    res.writeHead(200, {
+      'content-type': format === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="raja-emas-${dataset}-${new Date().toISOString().slice(0, 10)}.${format}"`,
+      'content-length': Buffer.byteLength(body), 'cache-control': 'no-store',
+    });
+    return res.end(body);
+  }
+
+  // Bulk upload of a raw CSV / JSON / SQLite file; ?commit=1 writes, otherwise preview only.
+  if (a === 'import' && !b && M === 'POST') {
+    const buffer = await readRaw(req, 20 * 1024 * 1024);
+    const commit = query.get('commit') === '1';
+    const out = await clusterFetch('POST', `/internal/import?commit=${commit ? 1 : 0}`, { raw: buffer, actor: user.sub, timeoutMs: 120_000 });
+    if (commit) {
+      const counts = Object.fromEntries(Object.entries(out.clusters).map(([k, v]) => [k, { inserted: v.inserted, updated: v.updated, skipped: v.skipped, failed: v.failed }]));
+      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_IMPORT', detail: {
+        file: String(query.get('name') ?? '').slice(0, 200), sha256: createHash('sha256').update(buffer).digest('hex'),
+        rows: out.totalRows, unclassified: out.unclassified, counts,
+      } });
+    }
+    return sendJson(res, 200, out);
+  }
+
+  // Data browser: /api/data/{cluster}/... -> cluster service (as admin, audited by the cluster)
+  if (a === 'data' && CLUSTERS.includes(b)) {
+    const rest = seg.slice(2).map(encodeURIComponent).join('/');
+    const body = ['POST', 'PUT', 'PATCH'].includes(M) ? await readJson(req) : undefined;
+    const out = await clusterFetch(M, `/${b}/${rest}${query.size ? '?' + query : ''}`, { body, actor: user.sub });
+    if (M !== 'GET') adminAudit({ actor: user.sub, ip: clientIp(req), action: `DATA_${M}`, detail: { cluster: b, path: rest } });
+    return sendJson(res, M === 'POST' ? 201 : 200, out);
+  }
+
+  throw new ApiError(404, 'not found');
+}
+
+async function handle(req, res) {
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.setHeader('x-frame-options', 'DENY');
+  res.setHeader('referrer-policy', 'no-referrer');
+  try {
+    const qIdx = req.url.indexOf('?');
+    const path = qIdx === -1 ? req.url : req.url.slice(0, qIdx);
+    const query = new URLSearchParams(qIdx === -1 ? '' : req.url.slice(qIdx + 1));
+
+    if (STATIC[path] && req.method === 'GET') {
+      const file = STATIC[path];
+      const data = await readFile(join(PUBLIC_DIR, file));
+      res.writeHead(200, {
+        'content-type': MIME[extname(file)], 'content-length': data.length, 'cache-control': 'no-cache',
+        'content-security-policy': "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'",
+      });
+      return res.end(data);
+    }
+    if (!path.startsWith('/api/')) throw new ApiError(404, 'not found');
+
+    // CSRF: mutating requests must carry a custom header (cannot be set cross-site without CORS).
+    if (req.method !== 'GET' && req.headers[CSRF_HEADER] !== 'raja-emas-dashboard') throw new ApiError(403, 'missing CSRF header');
+
+    if (path === '/api/login' && req.method === 'POST') {
+      const ip = clientIp(req);
+      if (!loginLimiter.hit(`login:${ip}`, { windowMs: 60_000, max: 10 }).allowed) throw new ApiError(429, 'too many login attempts, wait a minute');
+      const { username, password } = await readJson(req, 4096);
+      const row = typeof username === 'string'
+        ? getDb('control').prepare('SELECT * FROM admin_users WHERE username = ? AND disabled = 0').get(username) : undefined;
+      const ok = verifyPassword(String(password ?? ''), row?.password_hash);
+      if (!row || !ok || row.role !== 'admin') {
+        getDb('control').prepare(`INSERT INTO audit_logs (category, actor, actor_type, ip, method, path, status, detail)
+                                  VALUES ('auth', ?, 'dashboard', ?, 'POST', '/api/login', 401, 'login failed')`).run(String(username ?? ''), ip);
+        throw new ApiError(401, 'invalid credentials');
+      }
+      getDb('control').prepare('UPDATE admin_users SET last_login_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
+      adminAudit({ actor: row.username, ip, action: 'LOGIN' });
+      const token = signJwt({ iss: ISSUER, sub: row.username, role: row.role }, secrets.jwtSecret, { expiresInSec: SESSION_TTL });
+      return sendJson(res, 200, { username: row.username, role: row.role }, { 'set-cookie': cookie(token, SESSION_TTL) });
+    }
+
+    const user = session(req);
+    if (!user) throw new ApiError(401, 'login required');
+    await api(req, res, path, query, user);
+  } catch (err) {
+    if (res.headersSent) { res.destroy(); return; }
+    if (err instanceof ApiError) return sendJson(res, err.status, { error: err.message, details: err.details });
+    if (err?.name === 'TimeoutError') return sendJson(res, 504, { error: 'cluster service timeout' });
+    if (err?.cause?.code === 'ECONNREFUSED') return sendJson(res, 502, { error: 'cluster service unavailable' });
+    console.error('[dashboard] error:', err);
+    sendJson(res, 500, { error: 'internal error' });
+  }
+}
+
+const server = http.createServer(handle);
+server.headersTimeout = 10_000;
+server.listen(PORT, HOST, () => {
+  console.log(`[dashboard] control plane on http://${HOST}:${PORT}`);
+  process.send?.({ type: 'ready', service: 'dashboard' });
+});
+
+function shutdown() {
+  for (const res of sseClients) res.end();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
