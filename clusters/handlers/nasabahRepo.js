@@ -7,7 +7,7 @@ import { runImport } from '../import/importer.js';
 import { fieldForColumn } from '../import/classify.js';
 
 const MAX_API_ROWS = 1000; // keeps one request well inside the gateway's upstream timeout
-const PROFILE_FIELDS = new Set(['nama', 'no_telepon', 'provinsi', 'kota', 'kecamatan', 'status_jual', 'status_beli', 'transaksi']);
+const PROFILE_FIELDS = new Set(['nama', 'no_telepon', 'provinsi', 'kota', 'kecamatan', 'status_jual', 'status_beli', 'transaksi', 'cabang_toko']);
 
 export const HAS_TRANSACTED = '(status_jual = 1 OR status_beli = 1 OR transaksi_lama = 1)';
 const GROUPS = {
@@ -16,9 +16,9 @@ const GROUPS = {
   transaksi: [],
 };
 
-function filters(query) {
-  const extra = [];
-  for (const [param, column] of [['kota', 'kota_kabupaten'], ['kecamatan', 'kecamatan'], ['provinsi', 'provinsi']]) {
+function filters(query, actor) {
+  const extra = actor.cabang ? [['cabang_toko = :actor_cabang', { actor_cabang: actor.cabang }]] : [];
+  for (const [param, column] of [['kota', 'kota_kabupaten'], ['kecamatan', 'kecamatan'], ['provinsi', 'provinsi'], ['cabang', 'cabang_toko']]) {
     const value = query.get(param);
     if (value) extra.push([`${column} = :${param} COLLATE NOCASE`, { [param]: value.trim() }]);
   }
@@ -30,11 +30,11 @@ function filters(query) {
   return buildWhere(query, [], { like: ['nama_user'], extra });
 }
 
-function cluster(query) {
+function cluster(query, actor) {
   const groupBy = query.get('group_by') || 'kota';
   const columns = GROUPS[groupBy];
   if (!columns) throw new HttpError(400, 'INVALID_GROUP', `group_by must be one of ${Object.keys(GROUPS).join(', ')}`);
-  const { where, params } = filters(query);
+  const { where, params } = filters(query, actor);
   const counts = `COUNT(*) AS total, COALESCE(SUM(${HAS_TRANSACTED}), 0) AS transaksi,
                   COUNT(*) - COALESCE(SUM(${HAS_TRANSACTED}), 0) AS belum_transaksi`;
   const group = columns.length ? `GROUP BY ${columns.map((c) => `${c} COLLATE NOCASE`).join(', ')}` : '';
@@ -71,14 +71,14 @@ export function handle({ method, segments, query, body, actor, requestId }) {
   }
   if (sub === 'cluster') {
     if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'use GET');
-    return cluster(query);
+    return cluster(query, actor);
   }
   // Single record and registration behave exactly like /transactions/users.
   if (sub !== undefined || method === 'POST') {
     return transactions.handle({ method, segments: sub === undefined ? ['users'] : ['users', sub], query, body, actor, requestId });
   }
   if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', `${method} not allowed`);
-  const { where, params } = filters(query);
+  const { where, params } = filters(query, actor);
   const { limit, offset } = pagination(query);
   const db = getDb('transactions');
   const total = db.prepare(`SELECT COUNT(*) AS n FROM transaction_users ${where}`).get(params).n;

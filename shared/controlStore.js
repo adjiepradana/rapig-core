@@ -40,7 +40,7 @@ export function revokeApiKey(id) {
 
 export function createUser({ username, password, role }) {
   if (!/^[A-Za-z0-9._-]{3,40}$/.test(username ?? '')) throw new Error('username must be 3-40 chars [A-Za-z0-9._-]');
-  if (typeof password !== 'string' || password.length < 10) throw new Error('password must be at least 10 characters');
+  assertPassword(password);
   if (!ROLE_SCOPES[role]) throw new Error(`role must be one of ${Object.keys(ROLE_SCOPES).join(', ')}`);
   const r = getDb('control').prepare('INSERT INTO admin_users (username, password_hash, role, scopes) VALUES (?, ?, ?, ?)')
     .run(username, hashPassword(password), role, JSON.stringify(ROLE_SCOPES[role]));
@@ -53,7 +53,20 @@ export function listUsers() {
 }
 
 export function setUserDisabled(id, disabled) {
-  return getDb('control').prepare('UPDATE admin_users SET disabled = ? WHERE id = ?').run(disabled ? 1 : 0, id).changes > 0;
+  // Bumping the version ends existing sessions for good: re-enabling does not revive them.
+  return getDb('control').prepare('UPDATE admin_users SET disabled = ?, session_version = session_version + 1 WHERE id = ?')
+    .run(disabled ? 1 : 0, id).changes > 0;
+}
+
+function assertPassword(password) {
+  if (typeof password !== 'string' || password.length < 10) throw new Error('password must be at least 10 characters');
+}
+
+/** Sets a new password and signs the account out everywhere. */
+export function setPassword(username, password) {
+  assertPassword(password);
+  return getDb('control').prepare('UPDATE admin_users SET password_hash = ?, session_version = session_version + 1 WHERE username = ?')
+    .run(hashPassword(password), username).changes > 0;
 }
 
 export function adminAudit({ actor, ip, action, detail }) {

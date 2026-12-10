@@ -21,6 +21,7 @@ const USER_SPEC = {
   provinsi: { type: 'string', required: true, max: 80 },
   kota_kabupaten: { type: 'string', required: true, max: 80 },
   kecamatan: { type: 'string', required: true, max: 80 },
+  cabang_toko: { type: 'string', max: 120 },
 };
 const RECORD_SPEC = {
   user_id: { type: 'int', required: true, min: 1 },
@@ -91,9 +92,16 @@ function wantsReveal(query, actor) {
 
 const getUser = (id) => db().prepare('SELECT * FROM transaction_users WHERE id = ?').get(id);
 
+/** A branch-bound key only reaches customers of its own branch; others look like they do not exist. */
+function ownUser(id, actor) {
+  const row = getUser(id);
+  if (!row || (actor.cabang && row.cabang_toko !== actor.cabang)) throw notFound('user');
+  return row;
+}
+
 function listUsers(query, actor) {
   const reveal = wantsReveal(query, actor);
-  const extra = [];
+  const extra = actor.cabang ? [['cabang_toko = :actor_cabang', { actor_cabang: actor.cabang }]] : [];
   const phone = query.get('no_telepon');
   if (phone) extra.push(['no_telepon_idx = :pidx', { pidx: blindIndex(normalizePhone(phone), PURPOSE.CUSTOMER_PHONE) }]);
   const { where, params } = buildWhere(query, ['provinsi', 'kota_kabupaten', 'kecamatan', 'status_jual', 'status_beli'], { like: ['nama_user'], extra });
@@ -111,10 +119,10 @@ export function registerUser(body, actor, requestId, { waktu = null } = {}) {
   try {
     return withTransaction(d, () => {
       const u = d.prepare(`
-        INSERT INTO transaction_users (nama_user, no_telepon, no_telepon_idx, no_telepon_mask, provinsi, kota_kabupaten, kecamatan)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+        INSERT INTO transaction_users (nama_user, no_telepon, no_telepon_idx, no_telepon_mask, provinsi, kota_kabupaten, kecamatan, cabang_toko)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
         v.nama_user, encrypt(phone, PURPOSE.CUSTOMER_PHONE), blindIndex(phone, PURPOSE.CUSTOMER_PHONE), maskPhone(phone),
-        v.provinsi, v.kota_kabupaten, v.kecamatan,
+        v.provinsi, v.kota_kabupaten, v.kecamatan, actor.cabang ?? v.cabang_toko ?? null,
       );
       const userId = Number(u.lastInsertRowid);
       if (waktu) d.prepare('UPDATE transaction_users SET created_at = ? WHERE id = ?').run(waktu, userId);
@@ -133,8 +141,9 @@ export function registerUser(body, actor, requestId, { waktu = null } = {}) {
 function updateUser(id, body, actor, requestId) {
   const v = validate(body, USER_SPEC, { partial: true });
   const d = db();
+  if (actor.cabang && v.cabang_toko && v.cabang_toko !== actor.cabang) throw forbidden(`API key is bound to cabang "${actor.cabang}"`);
   const cols = {};
-  for (const k of ['nama_user', 'provinsi', 'kota_kabupaten', 'kecamatan']) if (k in v) cols[k] = v[k];
+  for (const k of ['nama_user', 'provinsi', 'kota_kabupaten', 'kecamatan', 'cabang_toko']) if (k in v) cols[k] = v[k];
   if (v.no_telepon) {
     const phone = normalizePhone(v.no_telepon);
     Object.assign(cols, {
@@ -145,9 +154,9 @@ function updateUser(id, body, actor, requestId) {
   }
   try {
     return withTransaction(d, () => {
-      if (!getUser(id)) throw notFound('user');
-      const sets = Object.keys(cols).map((k) => `${k} = :${k}`).join(', ');
-      d.prepare(`UPDATE transaction_users SET ${sets}, updated_at = :now WHERE id = :id`).run({ ...cols, now: nowIso(), id });
+      ownUser(id, actor);
+      const sets = [...Object.keys(cols).map((k) => `${k} = :${k}`), 'updated_at = :now'].join(', ');
+      d.prepare(`UPDATE transaction_users SET ${sets} WHERE id = :id`).run({ ...cols, now: nowIso(), id });
       appendAudit(d, { requestId, actor, action: 'USER_UPDATE', entity: 'transaction_users', entityId: id, payload: v });
       return { data: presentUser(getUser(id), false) };
     });
@@ -157,8 +166,8 @@ function updateUser(id, body, actor, requestId) {
   }
 }
 
-function listRecords(query) {
-  const extra = [];
+function listRecords(query, actor) {
+  const extra = actor.cabang ? [['u.cabang_toko = :actor_cabang', { actor_cabang: actor.cabang }]] : [];
   const from = query.get('from');
   const to = query.get('to');
   if (from) extra.push(['t.waktu_transaksi >= :from', { from }]);
@@ -186,7 +195,7 @@ export function createRecord(body, actor, requestId, { waktu = null } = {}) {
   v.gramasi = Math.round(v.gramasi * 10000) / 10000;
   const d = db();
   return withTransaction(d, () => {
-    if (!getUser(v.user_id)) throw notFound('user');
+    ownUser(v.user_id, actor);
     const r = d.prepare(`INSERT INTO gold_transactions (user_id, jenis_aktivitas, gramasi, nominal, request_id, waktu_transaksi)
                          VALUES (?, ?, ?, ?, ?, ?)`).run(v.user_id, v.jenis_aktivitas, v.gramasi, v.nominal, requestId ?? null, waktu ?? nowIso());
     const flag = v.jenis_aktivitas === 'JUAL_EMAS' ? 'status_jual' : 'status_beli';
@@ -204,8 +213,9 @@ let statsCache = null;
  * Aggregating the whole ledger is the most expensive read, so the result is kept until
  * something is written. Every write appends to audit_trail, which makes its head a version number.
  */
-function stats() {
+function stats(actor) {
   const d = db();
+  if (actor?.cabang) return computeStats(d, actor.cabang); // per branch: small, not cached
   const version = d.prepare('SELECT COALESCE(MAX(id), 0) AS v FROM audit_trail').get().v;
   if (statsCache?.version === version) return statsCache.value;
   const value = computeStats(d);
@@ -213,17 +223,20 @@ function stats() {
   return value;
 }
 
-function computeStats(d) {
+function computeStats(d, cabang = null) {
+  const params = cabang ? { cabang } : {};
+  const own = cabang ? 'WHERE u.cabang_toko = :cabang' : '';
   return {
-    byAktivitas: d.prepare(`SELECT jenis_aktivitas AS key, COUNT(*) AS count, ROUND(SUM(gramasi), 4) AS gramasi, SUM(nominal) AS nominal
-                            FROM gold_transactions GROUP BY jenis_aktivitas`).all(),
+    byAktivitas: d.prepare(`SELECT t.jenis_aktivitas AS key, COUNT(*) AS count, ROUND(SUM(t.gramasi), 4) AS gramasi, SUM(t.nominal) AS nominal
+                            FROM gold_transactions t ${cabang ? `JOIN transaction_users u ON u.id = t.user_id ${own}` : ''}
+                            GROUP BY t.jenis_aktivitas`).all(params),
     byProvinsi: d.prepare(`
       SELECT u.provinsi AS key, COUNT(DISTINCT u.id) AS users,
              SUM(t.jenis_aktivitas='JUAL_EMAS') AS jual, SUM(t.jenis_aktivitas='BELI_EMAS') AS beli,
              SUM(t.jenis_aktivitas='HANYA_DAFTAR') AS daftar,
              ROUND(SUM(t.gramasi), 4) AS gramasi, SUM(t.nominal) AS nominal
-      FROM transaction_users u LEFT JOIN gold_transactions t ON t.user_id = u.id
-      GROUP BY u.provinsi ORDER BY nominal DESC`).all(),
+      FROM transaction_users u LEFT JOIN gold_transactions t ON t.user_id = u.id ${own}
+      GROUP BY u.provinsi ORDER BY nominal DESC`).all(params),
   };
 }
 
@@ -236,13 +249,12 @@ export function handle({ method, segments, query, body, actor, requestId }) {
     } else {
       const id = parseId(idStr);
       if (method === 'GET' && sub === 'transactions') {
+        ownUser(id, actor);
         query.set('user_id', String(id));
-        return listRecords(query);
+        return listRecords(query, actor);
       }
       if (method === 'GET' && !sub) {
-        const u = getUser(id);
-        if (!u) throw notFound('user');
-        return { data: presentUser(u, wantsReveal(query, actor)) };
+        return { data: presentUser(ownUser(id, actor), wantsReveal(query, actor)) };
       }
       if ((method === 'PATCH' || method === 'PUT') && !sub) return updateUser(id, body, actor, requestId);
     }
@@ -252,14 +264,14 @@ export function handle({ method, segments, query, body, actor, requestId }) {
     if (idStr) {
       if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'ledger is append-only');
       const row = db().prepare('SELECT * FROM gold_transactions WHERE id = ?').get(parseId(idStr));
-      if (!row) throw notFound('transaction');
+      if (!row || (actor.cabang && getUser(row.user_id)?.cabang_toko !== actor.cabang)) throw notFound('transaction');
       return { data: row };
     }
-    if (method === 'GET') return listRecords(query);
+    if (method === 'GET') return listRecords(query, actor);
     if (method === 'POST') return createRecord(body, actor, requestId);
     throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'ledger is append-only');
   }
-  if (resource === 'stats' && method === 'GET') return stats();
+  if (resource === 'stats' && method === 'GET') return stats(actor);
   if (resource === 'audit' && method === 'GET') {
     if (actor.role !== 'admin') throw forbidden('audit trail is admin-only');
     if (idStr === 'verify') return verifyAuditChain();

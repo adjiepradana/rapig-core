@@ -7,6 +7,7 @@ import { decrypt, PURPOSE } from '../../clusters/cryptoVault.js';
 import { verifyJwt, signJwt } from '../../shared/jwt.js';
 import { verifyPassword } from '../../shared/passwords.js';
 import { getSecrets } from '../../shared/secrets.js';
+import { sessionAlive } from '../../shared/sessions.js';
 
 export const JWT_ISSUER = 'raja-emas-gateway';
 
@@ -139,6 +140,7 @@ export function authenticate(req, body) {
     let p;
     try { p = verifyJwt(auth.slice(7).trim(), getSecrets().jwtSecret, { issuer: JWT_ISSUER }); }
     catch (err) { throw new GatewayError(401, err.code ?? 'INVALID_TOKEN', err.message, { 'www-authenticate': 'Bearer error="invalid_token"' }); }
+    if (!sessionAlive(p)) throw new GatewayError(401, 'SESSION_REVOKED', 'account disabled or session ended', { 'www-authenticate': 'Bearer error="invalid_token"' });
     return { type: 'jwt', id: `user:${p.sub}`, role: p.role, scopes: Array.isArray(p.scopes) ? p.scopes : [], cabang: null };
   }
   const apiKey = req.headers['x-api-key'];
@@ -187,7 +189,7 @@ export function issueToken(username, password, { ttlSec = 3600 } = {}) {
   if (!user || !ok) throw new GatewayError(401, 'INVALID_CREDENTIALS', 'invalid username or password');
   db.prepare('UPDATE admin_users SET last_login_at = ? WHERE id = ?').run(new Date().toISOString(), user.id);
   const token = signJwt(
-    { iss: JWT_ISSUER, sub: user.username, role: user.role, scopes: JSON.parse(user.scopes) },
+    { iss: JWT_ISSUER, sub: user.username, sv: user.session_version, role: user.role, scopes: JSON.parse(user.scopes) },
     getSecrets().jwtSecret, { expiresInSec: ttlSec },
   );
   return { access_token: token, token_type: 'Bearer', expires_in: ttlSec, role: user.role, scopes: JSON.parse(user.scopes) };

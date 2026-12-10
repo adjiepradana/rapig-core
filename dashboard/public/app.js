@@ -701,6 +701,7 @@ async function loadNasabah() {
     { label: 'No. telepon', key: 'no_telepon' },
     { label: 'Kota / kabupaten', key: 'kota_kabupaten' },
     { label: 'Kecamatan', key: 'kecamatan' },
+    { label: 'Cabang', fmt: (r) => r.cabang_toko ?? 'pusat' },
     { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.pernah_transaksi ? 'status-up' : 'status-warn'}` }, r.pernah_transaksi ? 'transaksi' : 'belum') },
   ], list.data);
   renderPager($('#ns-pager'), list, (o) => { nsState.offset = o; loadNasabah().catch(fail); });
@@ -850,6 +851,15 @@ function bindForms() {
       box.hidden = false;
       e.target.reset();
       loadAccess();
+    } catch (err) { fail(err); }
+  });
+  $('#password-change').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api('POST', '/api/password', formObj(e.target));
+      e.target.reset();
+      if (r.signedOut) { es?.close(); showLogin(); }
+      toast(r.signedOut ? 'Password diganti, silakan masuk lagi' : 'Password diganti');
     } catch (err) { fail(err); }
   });
   $('#user-create').addEventListener('submit', async (e) => {

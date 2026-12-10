@@ -305,6 +305,15 @@
           </form>
           <div id="key-secret" class="secret" hidden></div>
         </div>
+        <div class="card">
+          <h3>Ganti password</h3>
+          <form id="password-change" class="form-grid">
+            <label>Username (kosong = akun saya) <input name="username" autocomplete="off"></label>
+            <label>Password saya saat ini <input name="current" type="password" autocomplete="current-password" required></label>
+            <label>Password baru (min. 10) <input name="password" type="password" minlength="10" autocomplete="new-password" required></label>
+            <div class="actions"><button class="btn primary">Ganti</button></div>
+          </form>
+        </div>
         <div class="card"><h3>API key</h3><div class="table-wrap"><table id="keys-table"></table></div></div>
         <div class="grid-2">
           <div class="card"><h3>Pengguna (JWT)</h3><div class="table-wrap"><table id="users-table"></table></div></div>

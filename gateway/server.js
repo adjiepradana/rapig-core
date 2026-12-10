@@ -23,7 +23,9 @@ import { checkOperatingHours, upstreamDeadline } from './middlewares/timeControl
 import { TokenBucketThrottle, readBodyLimited, PayloadTooLargeError } from './middlewares/bandwidthLimit.js';
 
 const PORT = Number(process.env.GATEWAY_PORT || 8080);
-const HOST = process.env.GATEWAY_HOST || '0.0.0.0';
+// Without TLS, credentials and customer data would cross the network in clear text: stay local.
+const HAS_TLS = Boolean(process.env.TLS_KEY_PATH && process.env.TLS_CERT_PATH);
+const HOST = process.env.GATEWAY_HOST || (HAS_TLS ? '0.0.0.0' : '127.0.0.1');
 const UPSTREAM = { host: process.env.CLUSTER_HOST || '127.0.0.1', port: Number(process.env.CLUSTER_PORT || 9001) };
 const ROUTE_RE = /^\/api\/(frontoffice|backoffice|transactions)(\/[^?#]*)?$/;
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
@@ -316,7 +318,7 @@ async function handle(req, res) {
 
 /* ------------------------------------------------------------------ server */
 
-const tls = process.env.TLS_KEY_PATH && process.env.TLS_CERT_PATH
+const tls = HAS_TLS
   ? { key: readFileSync(process.env.TLS_KEY_PATH), cert: readFileSync(process.env.TLS_CERT_PATH) }
   : null;
 const server = tls ? https.createServer(tls, handle) : http.createServer(handle);
@@ -329,6 +331,9 @@ getDb('control');
 telemetry.start();
 server.listen(PORT, HOST, () => {
   console.log(`[gateway] listening on ${tls ? 'https' : 'http'}://${HOST}:${PORT} (policies v${policies.version})`);
+  if (!tls && !['127.0.0.1', '::1', 'localhost'].includes(HOST)) {
+    console.warn(`[gateway] WARNING: listening on ${HOST} without TLS — only safe inside a VPN or behind an HTTPS proxy`);
+  }
   process.send?.({ type: 'ready', service: 'gateway' });
 });
 

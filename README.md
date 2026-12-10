@@ -89,11 +89,11 @@ Saat pertama kali dijalankan, `main.js` membuat:
 
 | Proses | Alamat | Berkas |
 |---|---|---|
-| Public API Gateway | `:8080` | `gateway/server.js` |
+| Public API Gateway | `127.0.0.1:8080` (`0.0.0.0` bila TLS aktif) | `gateway/server.js` |
 | Multi-Cluster Data Engine | `127.0.0.1:9001` (privat) | `clusters/service.js` |
 | Admin Dashboard & Control Plane | `127.0.0.1:3000` | `dashboard/adminServer.js` |
 
-Env lain: `GATEWAY_PORT`, `DASHBOARD_HOST` (default 127.0.0.1, buka hanya lewat VPN), `TLS_KEY_PATH` + `TLS_CERT_PATH` (gateway HTTPS), `DASHBOARD_SECURE_COOKIE=1`.
+Env lain: `GATEWAY_PORT`, `GATEWAY_HOST` (default lokal saja; terbuka ke jaringan otomatis bila TLS aktif — jangan set `0.0.0.0` tanpa TLS kecuali di dalam VPN atau di belakang proxy HTTPS), `DASHBOARD_HOST` (default 127.0.0.1, buka hanya lewat VPN), `TLS_KEY_PATH` + `TLS_CERT_PATH` (gateway HTTPS), `DASHBOARD_SECURE_COOKIE=1`.
 
 ## Alur request di Gateway
 
@@ -150,6 +150,12 @@ Alias `/api/nasabah` mengikuti kebijakan dan scope klaster `transactions` (API k
 | `POST /api/nasabah/import` | Migrasi: `{"commit": false, "data": [{nama, no_telepon, kota, kecamatan, status_transaksi}]}`, maks. 1000 baris; `commit: false` = pratinjau |
 
 Contoh klien siap pakai: [`scripts/nasabah-client.js`](scripts/nasabah-client.js). Berkas besar (CSV/JSON/SQLite) lebih mudah lewat menu **Data**.
+
+## Keamanan akses
+
+- **API key cabang** (terikat cabang) hanya bisa melihat dan mengubah nasabah serta transaksi cabangnya sendiri. Nasabah yang didaftarkan lewat key tersebut otomatis menjadi milik cabang itu. Nasabah tanpa cabang (didaftarkan pusat atau diimpor tanpa kolom `cabang`) hanya terlihat oleh admin dan key tanpa cabang.
+- **Sesi** langsung berakhir bila akun dinonaktifkan atau password diganti; logout membatalkan sesi dashboard tersebut.
+- **Ganti password** di menu **Akses**.
 
 ## Keamanan data
 

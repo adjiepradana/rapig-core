@@ -157,7 +157,7 @@ export function classify(record) {
     waktu,
     flags,
     body: {
-      nama_user: f.nama, no_telepon: phone, provinsi: f.provinsi ?? 'Tidak diketahui', kota_kabupaten: f.kota, kecamatan: f.kecamatan,
+      nama_user: f.nama, cabang_toko: f.cabang_toko, no_telepon: phone, provinsi: f.provinsi ?? 'Tidak diketahui', kota_kabupaten: f.kota, kecamatan: f.kecamatan,
       jenis_aktivitas: aktivitas, gramasi: parseGram(f.gramasi), nominal: parseRupiah(f.nominal),
     },
   };

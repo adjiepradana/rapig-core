@@ -24,8 +24,12 @@ function importTransaction({ body, waktu, flags }, ctx) {
   const db = getDb('transactions');
   const phone = transactions.normalizePhone(profile.no_telepon);
   return withTransaction(db, () => {
-    let userId = db.prepare('SELECT id FROM transaction_users WHERE no_telepon_idx = ?')
-      .get(blindIndex(phone, PURPOSE.CUSTOMER_PHONE))?.id;
+    const existing = db.prepare('SELECT id, cabang_toko FROM transaction_users WHERE no_telepon_idx = ?')
+      .get(blindIndex(phone, PURPOSE.CUSTOMER_PHONE));
+    if (existing && ctx.actor.cabang && existing.cabang_toko !== ctx.actor.cabang) {
+      throw new HttpError(403, 'FORBIDDEN', 'nomor telepon sudah terdaftar di luar cabang ini');
+    }
+    let userId = existing?.id;
     const isNew = !userId;
     if (isNew) userId = transactions.registerUser(profile, ctx.actor, ctx.requestId, { waktu }).body.data.id;
     const flagged = transactions.markTransacted(userId, flags, ctx.actor, ctx.requestId);

@@ -30,9 +30,14 @@ const SCHEMAS = {
       role          TEXT NOT NULL CHECK (role IN ('admin','backoffice')),
       scopes        TEXT NOT NULL,
       disabled      INTEGER NOT NULL DEFAULT 0,
+      session_version INTEGER NOT NULL DEFAULT 0, -- bumped to end every session of the account
       created_at    TEXT NOT NULL DEFAULT ${NOW},
       last_login_at TEXT
     );
+    CREATE TABLE IF NOT EXISTS revoked_sessions (
+      jti        TEXT PRIMARY KEY,
+      expires_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS audit_logs (
       id         INTEGER PRIMARY KEY,
       ts         TEXT NOT NULL DEFAULT ${NOW},
@@ -162,9 +167,12 @@ export function getDb(name) {
     PRAGMA temp_store = MEMORY;
   `);
   db.exec(SCHEMAS[name]);
+  // Columns added after the first release.
+  if (name === 'control') addColumn(db, 'admin_users', 'session_version INTEGER NOT NULL DEFAULT 0');
   if (name === 'transactions') {
-    try { db.exec('ALTER TABLE transaction_users ADD COLUMN transaksi_lama INTEGER NOT NULL DEFAULT 0 CHECK (transaksi_lama IN (0,1))'); }
-    catch (err) { if (!/duplicate column/i.test(err.message)) throw err; }
+    addColumn(db, 'transaction_users', 'transaksi_lama INTEGER NOT NULL DEFAULT 0 CHECK (transaksi_lama IN (0,1))');
+    addColumn(db, 'transaction_users', 'cabang_toko TEXT'); // NULL = registered centrally; branch keys cannot see it
+    db.exec('CREATE INDEX IF NOT EXISTS idx_tu_cabang ON transaction_users(cabang_toko)');
   }
   cacheStatements(db);
   // Databases hold PII / credentials: owner-only file permissions (incl. WAL & shared-memory files).
@@ -174,6 +182,11 @@ export function getDb(name) {
   }
   handles.set(name, db);
   return db;
+}
+
+function addColumn(db, table, definition) {
+  try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`); }
+  catch (err) { if (!/duplicate column/i.test(err.message)) throw err; }
 }
 
 /** Compiling SQL costs more than running most of these queries, so each text is prepared once. */

@@ -20,19 +20,19 @@ const DATASETS = {
     })),
   nasabah: (sensitive) => getDb('transactions').prepare('SELECT * FROM transaction_users ORDER BY id').all()
     .map((r) => ({
-      klaster: 'transaksi', nama: r.nama_user,
+      klaster: 'transaksi', nama: r.nama_user, cabang: r.cabang_toko ?? '',
       no_telepon: sensitive ? decrypt(r.no_telepon, PURPOSE.CUSTOMER_PHONE) : r.no_telepon_mask,
       provinsi: r.provinsi, kota: r.kota_kabupaten, kecamatan: r.kecamatan,
       pernah_jual: yesNo(r.status_jual), pernah_beli: yesNo(r.status_beli), status_transaksi: yesNo(r.transaksi_lama),
       tanggal_daftar: r.created_at,
     })),
   transaksi: (sensitive) => getDb('transactions').prepare(`
-      SELECT u.nama_user, u.no_telepon, u.no_telepon_mask, u.provinsi, u.kota_kabupaten, u.kecamatan,
+      SELECT u.nama_user, u.cabang_toko, u.no_telepon, u.no_telepon_mask, u.provinsi, u.kota_kabupaten, u.kecamatan,
              t.jenis_aktivitas, t.gramasi, t.nominal, t.waktu_transaksi
       FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id
       WHERE t.jenis_aktivitas <> 'HANYA_DAFTAR' ORDER BY t.id`).all()
     .map((r) => ({
-      klaster: 'transaksi', nama: r.nama_user,
+      klaster: 'transaksi', nama: r.nama_user, cabang: r.cabang_toko ?? '',
       no_telepon: sensitive ? decrypt(r.no_telepon, PURPOSE.CUSTOMER_PHONE) : r.no_telepon_mask,
       provinsi: r.provinsi, kota: r.kota_kabupaten, kecamatan: r.kecamatan,
       jenis_transaksi: r.jenis_aktivitas, gramasi: r.gramasi, nominal: r.nominal, tanggal: r.waktu_transaksi,

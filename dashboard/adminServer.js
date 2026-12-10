@@ -14,9 +14,10 @@ import { signJwt, verifyJwt } from '../shared/jwt.js';
 import { verifyPassword } from '../shared/passwords.js';
 import { loadPolicies, savePolicies, CLUSTERS } from '../shared/policies.js';
 import {
-  createApiKey, listApiKeys, revokeApiKey, createUser, listUsers, setUserDisabled, adminAudit,
+  createApiKey, listApiKeys, revokeApiKey, createUser, listUsers, setUserDisabled, setPassword, adminAudit,
 } from '../shared/controlStore.js';
 import { toCsv } from '../shared/csv.js';
+import { sessionAlive, revokeSession } from '../shared/sessions.js';
 import { SlidingWindowLimiter } from '../gateway/middlewares/rateLimiter.js';
 
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
@@ -82,6 +83,10 @@ setInterval(async () => {
   catch (err) { broadcast('analytics-error', { message: err.message }); }
 }, 5000).unref();
 setInterval(() => { for (const res of sseClients) res.write(': ping\n\n'); }, 15000).unref();
+// A live stream must not outlive its session.
+setInterval(() => {
+  for (const res of sseClients) if (!sessionAlive(res.session)) { sseClients.delete(res); res.end(); }
+}, 2000).unref();
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -142,7 +147,7 @@ function session(req) {
   if (!token) return null;
   try {
     const p = verifyJwt(token, secrets.jwtSecret, { issuer: ISSUER });
-    return p.role === 'admin' ? p : null;
+    return p.role === 'admin' && sessionAlive(p) ? p : null;
   } catch { return null; }
 }
 
@@ -159,7 +164,24 @@ async function api(req, res, path, query, user) {
 
   if (a === 'me' && M === 'GET') return sendJson(res, 200, { username: user.sub, role: user.role, exp: user.exp });
 
-  if (a === 'logout' && M === 'POST') return sendJson(res, 200, { ok: true }, { 'set-cookie': cookie('', 0) });
+  if (a === 'logout' && M === 'POST') {
+    revokeSession(user);
+    return sendJson(res, 200, { ok: true }, { 'set-cookie': cookie('', 0) });
+  }
+
+  // Change own password, or reset another account's. Always needs the current password of who is signed in.
+  if (a === 'password' && M === 'POST') {
+    if (!loginLimiter.hit(`password:${clientIp(req)}`, { windowMs: 60_000, max: 10 }).allowed) throw new ApiError(429, 'terlalu banyak percobaan, tunggu semenit');
+    const { username, current, password } = await readJson(req, 4096);
+    const me = getDb('control').prepare('SELECT password_hash FROM admin_users WHERE username = ?').get(user.sub);
+    if (!verifyPassword(String(current ?? ''), me?.password_hash)) throw new ApiError(403, 'password Anda saat ini salah');
+    const target = String(username || user.sub);
+    try { if (!setPassword(target, password)) throw new ApiError(404, 'user not found'); }
+    catch (err) { throw err instanceof ApiError ? err : new ApiError(422, err.message); }
+    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'PASSWORD_CHANGE', detail: { username: target } });
+    const own = target.toLowerCase() === user.sub.toLowerCase();
+    return sendJson(res, 200, { ok: true, signedOut: own }, own ? { 'set-cookie': cookie('', 0) } : {});
+  }
 
   if (a === 'events' && M === 'GET') {
     res.writeHead(200, {
@@ -167,6 +189,7 @@ async function api(req, res, path, query, user) {
     });
     res.write('retry: 3000\n\n');
     res.write(`event: bootstrap\ndata: ${JSON.stringify({ telemetry: telemetryHistory, requests: requestLog.slice(-100), services: serviceStatus })}\n\n`);
+    res.session = user;
     sseClients.add(res);
     req.on('close', () => sseClients.delete(res));
     clusterFetch('GET', '/internal/analytics/summary').then((d) => res.write(`event: analytics\ndata: ${JSON.stringify(d)}\n\n`)).catch(() => {});
@@ -237,6 +260,8 @@ async function api(req, res, path, query, user) {
       return sendJson(res, 201, created);
     }
     if (b && (c === 'disable' || c === 'enable') && M === 'POST') {
+      const self = getDb('control').prepare('SELECT id FROM admin_users WHERE username = ?').get(user.sub);
+      if (c === 'disable' && Number(b) === self.id) throw new ApiError(422, 'tidak bisa menonaktifkan akun yang sedang dipakai');
       if (!setUserDisabled(Number(b), c === 'disable')) throw new ApiError(404, 'user not found');
       adminAudit({ actor: user.sub, ip: clientIp(req), action: `USER_${c.toUpperCase()}`, detail: { id: Number(b) } });
       return sendJson(res, 200, { ok: true });
@@ -325,7 +350,7 @@ async function handle(req, res) {
       }
       getDb('control').prepare('UPDATE admin_users SET last_login_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
       adminAudit({ actor: row.username, ip, action: 'LOGIN' });
-      const token = signJwt({ iss: ISSUER, sub: row.username, role: row.role }, secrets.jwtSecret, { expiresInSec: SESSION_TTL });
+      const token = signJwt({ iss: ISSUER, sub: row.username, sv: row.session_version, role: row.role }, secrets.jwtSecret, { expiresInSec: SESSION_TTL });
       return sendJson(res, 200, { username: row.username, role: row.role }, { 'set-cookie': cookie(token, SESSION_TTL) });
     }
 
