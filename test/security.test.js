@@ -46,26 +46,51 @@ test('a branch key cannot see or change another branch', () => {
   assert.throws(() => call(tx, A, 'PATCH', `users/${id}`, { cabang_toko: 'B' }), { status: 403 });
 });
 
-test('disable, password change and logout end sessions', () => {
+test('disable, password change and logout end sessions', async () => {
   const { id } = createUser({ username: 'budi', password: 'password-panjang-1', role: 'admin' });
-  const login = () => issueToken('budi', 'password-panjang-1').access_token;
+  const login = async () => (await issueToken('budi', 'password-panjang-1')).access_token;
   const use = (token) => authenticate({ headers: { authorization: `Bearer ${token}` } });
   const claims = (token) => JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
 
-  let token = login();
+  let token = await login();
   assert.equal(use(token).id, 'user:budi');
   setUserDisabled(id, true);
   assert.throws(() => use(token), { code: 'SESSION_REVOKED' });
   setUserDisabled(id, false);
   assert.throws(() => use(token), { code: 'SESSION_REVOKED' }, 're-enabling does not revive old sessions');
 
-  token = login();
-  const other = login();
+  token = await login();
+  const other = await login();
   revokeSession(claims(token));
   assert.equal(sessionAlive(claims(token)), false);
   assert.equal(sessionAlive(claims(other)), true, 'logout only ends that session');
 
   setPassword('budi', 'password-panjang-2');
   assert.equal(sessionAlive(claims(other)), false);
-  assert.throws(login);
+  await assert.rejects(login);
+});
+
+test('rollup totals always equal a recount of the ledger', async () => {
+  const { getDb } = await import('../clusters/dbManager.js');
+  const admin = { id: 'a', type: 'jwt', role: 'admin', cabang: null };
+  const user = call(tx, admin, 'POST', 'users', { nama_user: 'R', no_telepon: '081300000077', provinsi: 'Banten', kota_kabupaten: 'K', kecamatan: 'C', cabang_toko: 'A' }).body.data;
+  call(tx, admin, 'POST', 'records', { user_id: user.id, jenis_aktivitas: 'JUAL_EMAS', gramasi: 2.5, nominal: 700 });
+  const check = () => {
+    const d = getDb('transactions');
+    const stored = d.prepare('SELECT cabang, provinsi, jenis, n, ROUND(gramasi, 4) AS g, nominal FROM rollup_ledger WHERE n <> 0 ORDER BY 1, 2, 3').all();
+    const recount = d.prepare(`SELECT COALESCE(u.cabang_toko, '') AS cabang, u.provinsi, t.jenis_aktivitas AS jenis, COUNT(*) AS n,
+      ROUND(SUM(t.gramasi), 4) AS g, SUM(t.nominal) AS nominal FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id
+      GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`).all();
+    assert.deepEqual(stored, recount);
+    assert.deepEqual(d.prepare('SELECT cabang, provinsi, users AS n FROM rollup_users WHERE users <> 0 ORDER BY 1, 2').all(),
+      d.prepare("SELECT COALESCE(cabang_toko, '') AS cabang, provinsi, COUNT(*) AS n FROM transaction_users GROUP BY 1, 2 ORDER BY 1, 2").all());
+  };
+  check();
+  call(tx, admin, 'PATCH', `users/${user.id}`, { provinsi: 'Bali', cabang_toko: 'B' }); // totals follow the customer
+  check();
+  // A previewed (rolled back) import must not leave totals behind.
+  call(nasabah, admin, 'POST', 'nasabah/import', { commit: false, data: [{ nama: 'p', no_telepon: '081300000078', kota: 'K', kecamatan: 'C', provinsi: 'Bali' }] });
+  check();
+  assert.equal(call(tx, admin, 'GET', 'records', undefined, 'provinsi=Bali&jenis_aktivitas=jual_emas').total, 1);
+  assert.equal(call(tx, key('B'), 'GET', 'records').total, call(tx, key('B'), 'GET', 'records', undefined, 'from=2000-01-01').total);
 });

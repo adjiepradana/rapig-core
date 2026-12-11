@@ -82,8 +82,9 @@ export function handle({ method, segments, query, body, actor, requestId }) {
   const { limit, offset } = pagination(query);
   const db = getDb('transactions');
   const total = db.prepare(`SELECT COUNT(*) AS n FROM transaction_users ${where}`).get(params).n;
-  const ids = db.prepare(`SELECT id FROM transaction_users ${where} ORDER BY id DESC LIMIT :limit OFFSET :offset`).all({ ...params, limit, offset });
+  const rows = db.prepare(`SELECT * FROM transaction_users ${where} ORDER BY id DESC LIMIT :limit OFFSET :offset`).all({ ...params, limit, offset });
   // Re-use the transaction repo so phone masking / admin-only reveal stay in one place.
-  const data = ids.map(({ id }) => transactions.handle({ method: 'GET', segments: ['users', String(id)], query, body, actor }).data);
+  const reveal = transactions.wantsReveal(query, actor);
+  const data = rows.map((row) => transactions.presentUser(row, reveal));
   return { data, total, limit, offset };
 }

@@ -117,7 +117,7 @@ export function verifyAuditChain() {
   return { valid: true, checked: count, head: prev };
 }
 
-function presentUser(row, reveal) {
+export function presentUser(row, reveal) {
   if (!row) return row;
   const { no_telepon, no_telepon_idx, no_telepon_mask, data_tambahan_enc, ...rest } = row;
   rest.no_telepon = no_telepon_mask;
@@ -131,7 +131,7 @@ function presentUser(row, reveal) {
   return rest;
 }
 
-function wantsReveal(query, actor) {
+export function wantsReveal(query, actor) {
   if (query.get('include_sensitive') !== '1') return false;
   if (actor.role !== 'admin') throw forbidden('only admin may read customer identity');
   return true;
@@ -232,15 +232,30 @@ function listRecords(query, actor) {
   const { where, params } = buildWhere(new URLSearchParams(), [], { extra });
   const { limit, offset } = pagination(query, { defLimit: 100, maxLimit: 1000 });
   const base = `FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id ${where}`;
-  // Every ledger row has a user, so the join only matters for counting when filtering on user columns.
-  const counted = where.includes('u.') ? base : `FROM gold_transactions t ${where}`;
-  const total = db().prepare(`SELECT COUNT(*) AS n ${counted}`).get(params).n;
+  const total = countRecords(query, actor, base, where, params);
   const data = db().prepare(`
     SELECT t.id, t.user_id, u.nama_user, u.provinsi, u.kota_kabupaten, u.kecamatan,
            t.jenis_aktivitas, t.gramasi, t.nominal, t.waktu_transaksi,
            CASE WHEN t.gramasi > 0 THEN ROUND(t.nominal / t.gramasi) END AS harga_per_gram
     ${base} ORDER BY t.id DESC LIMIT :limit OFFSET :offset`).all({ ...params, limit, offset });
   return { data, total, limit, offset };
+}
+
+/** Counting a large ledger row by row is slow; the common filters are answered from the rollup. */
+function countRecords(query, actor, base, where, params) {
+  if (['from', 'to', 'user_id', 'kota_kabupaten'].every((k) => !query.get(k))) {
+    const clauses = [];
+    const bound = {};
+    const filter = (column, value) => { if (value) { clauses.push(`${column} = :${column}`); bound[column] = value; } };
+    filter('cabang', actor.cabang);
+    filter('provinsi', query.get('provinsi'));
+    filter('jenis', query.get('jenis_aktivitas')?.toUpperCase());
+    const only = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    return db().prepare(`SELECT COALESCE(SUM(n), 0) AS n FROM rollup_ledger ${only}`).get(bound).n;
+  }
+  // Every ledger row has a user, so the join only matters when filtering on user columns.
+  const counted = where.includes('u.') ? base : `FROM gold_transactions t ${where}`;
+  return db().prepare(`SELECT COUNT(*) AS n ${counted}`).get(params).n;
 }
 
 export function createRecord(body, actor, requestId, { waktu = null } = {}) {
@@ -260,36 +275,24 @@ export function createRecord(body, actor, requestId, { waktu = null } = {}) {
   });
 }
 
-let statsCache = null;
-
-/**
- * Aggregating the whole ledger is the most expensive read, so the result is kept until
- * something is written. Every write appends to audit_trail, which makes its head a version number.
- */
+/** Reads the trigger-maintained rollups (see ../rollups.js), so the cost does not grow with the ledger. */
 function stats(actor) {
   const d = db();
-  if (actor?.cabang) return computeStats(d, actor.cabang); // per branch: small, not cached
-  const version = d.prepare('SELECT COALESCE(MAX(id), 0) AS v FROM audit_trail').get().v;
-  if (statsCache?.version === version) return statsCache.value;
-  const value = computeStats(d);
-  statsCache = { version, value };
-  return value;
-}
-
-function computeStats(d, cabang = null) {
-  const params = cabang ? { cabang } : {};
-  const own = cabang ? 'WHERE u.cabang_toko = :cabang' : '';
+  const params = actor?.cabang ? { cabang: actor.cabang } : {};
+  const own = actor?.cabang ? 'WHERE cabang = :cabang' : '';
   return {
-    byAktivitas: d.prepare(`SELECT t.jenis_aktivitas AS key, COUNT(*) AS count, ROUND(SUM(t.gramasi), 4) AS gramasi, SUM(t.nominal) AS nominal
-                            FROM gold_transactions t ${cabang ? `JOIN transaction_users u ON u.id = t.user_id ${own}` : ''}
-                            GROUP BY t.jenis_aktivitas`).all(params),
+    byAktivitas: d.prepare(`SELECT jenis AS key, SUM(n) AS count, ROUND(SUM(gramasi), 4) AS gramasi, SUM(nominal) AS nominal
+                            FROM rollup_ledger ${own} GROUP BY jenis HAVING SUM(n) > 0`).all(params),
     byProvinsi: d.prepare(`
-      SELECT u.provinsi AS key, COUNT(DISTINCT u.id) AS users,
-             SUM(t.jenis_aktivitas='JUAL_EMAS') AS jual, SUM(t.jenis_aktivitas='BELI_EMAS') AS beli,
-             SUM(t.jenis_aktivitas='HANYA_DAFTAR') AS daftar,
-             ROUND(SUM(t.gramasi), 4) AS gramasi, SUM(t.nominal) AS nominal
-      FROM transaction_users u LEFT JOIN gold_transactions t ON t.user_id = u.id ${own}
-      GROUP BY u.provinsi ORDER BY nominal DESC`).all(params),
+      SELECT u.provinsi AS key, u.users, COALESCE(t.jual, 0) AS jual, COALESCE(t.beli, 0) AS beli,
+             COALESCE(t.daftar, 0) AS daftar, COALESCE(t.gramasi, 0) AS gramasi, COALESCE(t.nominal, 0) AS nominal
+      FROM (SELECT provinsi, SUM(users) AS users FROM rollup_users ${own} GROUP BY provinsi HAVING SUM(users) > 0) u
+      LEFT JOIN (SELECT provinsi, SUM(CASE WHEN jenis = 'JUAL_EMAS' THEN n ELSE 0 END) AS jual,
+                        SUM(CASE WHEN jenis = 'BELI_EMAS' THEN n ELSE 0 END) AS beli,
+                        SUM(CASE WHEN jenis = 'HANYA_DAFTAR' THEN n ELSE 0 END) AS daftar,
+                        ROUND(SUM(gramasi), 4) AS gramasi, SUM(nominal) AS nominal
+                 FROM rollup_ledger ${own} GROUP BY provinsi) t ON t.provinsi = u.provinsi
+      ORDER BY nominal DESC, key`).all(params),
   };
 }
 
@@ -338,13 +341,13 @@ export function summary() {
   const d = db();
   const s = stats();
   return {
-    totalUsers: d.prepare('SELECT COUNT(*) AS n FROM transaction_users').get().n,
-    totalRecords: d.prepare('SELECT COUNT(*) AS n FROM gold_transactions').get().n,
+    totalUsers: d.prepare('SELECT COALESCE(SUM(users), 0) AS n FROM rollup_users').get().n,
+    totalRecords: d.prepare('SELECT COALESCE(SUM(n), 0) AS n FROM rollup_ledger').get().n,
     usersByStatus: d.prepare(`SELECT SUM(status_jual) AS pernah_jual, SUM(status_beli) AS pernah_beli,
                                SUM(status_jual = 0 AND status_beli = 0) AS hanya_daftar FROM transaction_users`).get(),
     byAktivitas: s.byAktivitas,
     byProvinsi: s.byProvinsi,
-    last24h: d.prepare(`SELECT jenis_aktivitas AS key, COUNT(*) AS count, SUM(nominal) AS nominal FROM gold_transactions
+    last24h: d.prepare(`SELECT jenis_aktivitas AS key, COUNT(*) AS count, SUM(nominal) AS nominal FROM gold_transactions INDEXED BY idx_gt_waktu_cover
                         WHERE waktu_transaksi >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day') GROUP BY jenis_aktivitas`).all(),
     recent: d.prepare(`SELECT t.id, u.nama_user, u.kota_kabupaten, t.jenis_aktivitas, t.gramasi, t.nominal, t.waktu_transaksi
                        FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id ORDER BY t.id DESC LIMIT 10`).all(),

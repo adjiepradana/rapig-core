@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { DATA_DIR } from '../shared/secrets.js';
+import { setupRollups } from './rollups.js';
 
 const NOW = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
 
@@ -123,7 +124,6 @@ const SCHEMAS = {
     );
     CREATE INDEX IF NOT EXISTS idx_gt_user ON gold_transactions(user_id, waktu_transaksi);
     CREATE INDEX IF NOT EXISTS idx_gt_jenis ON gold_transactions(jenis_aktivitas, waktu_transaksi);
-    CREATE INDEX IF NOT EXISTS idx_gt_waktu ON gold_transactions(waktu_transaksi);
     CREATE TABLE IF NOT EXISTS audit_trail (
       id           INTEGER PRIMARY KEY,
       ts           TEXT NOT NULL DEFAULT ${NOW},
@@ -165,6 +165,8 @@ export function getDb(name) {
     PRAGMA busy_timeout = 5000;
     PRAGMA foreign_keys = ON;
     PRAGMA temp_store = MEMORY;
+    PRAGMA cache_size = -8192;      -- 8 MB (default 2 MB); kept small, the pod has 512 MB for all processes
+    PRAGMA mmap_size = 268435456;
   `);
   db.exec(SCHEMAS[name]);
   // Columns added after the first release.
@@ -174,6 +176,7 @@ export function getDb(name) {
     addColumn(db, 'transaction_users', 'cabang_toko TEXT'); // NULL = registered centrally; branch keys cannot see it
     addColumn(db, 'transaction_users', 'data_tambahan_enc TEXT'); // free-form customer columns, AES-256-GCM(JSON)
     db.exec('CREATE INDEX IF NOT EXISTS idx_tu_cabang ON transaction_users(cabang_toko)');
+    setupRollups(db);
   }
   cacheStatements(db);
   // Databases hold PII / credentials: owner-only file permissions (incl. WAL & shared-memory files).

@@ -5,7 +5,7 @@ import { BlockList, isIP } from 'node:net';
 import { getDb } from '../../clusters/dbManager.js';
 import { decrypt, PURPOSE } from '../../clusters/cryptoVault.js';
 import { verifyJwt, signJwt } from '../../shared/jwt.js';
-import { verifyPassword } from '../../shared/passwords.js';
+import { verifyPasswordAsync } from '../../shared/passwords.js';
 import { getSecrets } from '../../shared/secrets.js';
 import { sessionAlive } from '../../shared/sessions.js';
 
@@ -180,12 +180,12 @@ setInterval(() => {
 
 /* ---------------------------------------------------------------- token issuance */
 
-export function issueToken(username, password, { ttlSec = 3600 } = {}) {
+export async function issueToken(username, password, { ttlSec = 3600 } = {}) {
   const db = getDb('control');
   const user = typeof username === 'string'
     ? db.prepare('SELECT * FROM admin_users WHERE username = ? AND disabled = 0').get(username)
     : undefined;
-  const ok = verifyPassword(String(password ?? ''), user?.password_hash);
+  const ok = await verifyPasswordAsync(String(password ?? ''), user?.password_hash);
   if (!user || !ok) throw new GatewayError(401, 'INVALID_CREDENTIALS', 'invalid username or password');
   db.prepare('UPDATE admin_users SET last_login_at = ? WHERE id = ?').run(new Date().toISOString(), user.id);
   const token = signJwt(

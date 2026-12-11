@@ -101,6 +101,8 @@ Env lain: `GATEWAY_PORT`, `GATEWAY_HOST` (default lokal saja; terbuka ke jaringa
 
 **Hemat bandwidth:** kirim `Accept-Encoding: gzip` agar respons ≥ 1 KB dikompresi (kebanyakan HTTP client, termasuk `fetch` dan OkHttp, sudah melakukannya otomatis). Pakai juga koneksi keep-alive.
 
+**Statistik tetap cepat saat data membesar:** angka ringkasan disimpan di tabel `rollup_users` dan `rollup_ledger` (`clusters/rollups.js`) yang diperbarui otomatis oleh trigger SQLite, jadi dashboard tidak menghitung ulang seluruh ledger. Pada database lama, tabel dan index dibuat sekali saat start pertama (±2 detik per 1 juta transaksi).
+
 ## Autentikasi
 
 **Aplikasi cabang: API key + HMAC.** Setiap request wajib membawa header:

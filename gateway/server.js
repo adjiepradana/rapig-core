@@ -247,7 +247,7 @@ async function handle(req, res) {
       ctx.bytesIn = raw.length;
       let creds;
       try { creds = JSON.parse(raw.toString('utf8') || '{}'); } catch { throw new GatewayError(400, 'INVALID_JSON', 'body must be JSON'); }
-      const out = issueToken(creds.username, creds.password, { ttlSec: 3600 });
+      const out = await issueToken(creds.username, creds.password, { ttlSec: 3600 });
       ctx.identity = { id: `user:${creds.username}`, type: 'password' };
       return sendJson(res, 200, out);
     }
