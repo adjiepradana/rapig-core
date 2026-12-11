@@ -9,6 +9,6 @@ COPY gateway ./gateway
 COPY shared ./shared
 RUN mkdir -p /data && chown -R node:node /app /data
 USER node
-ENV RAJA_DATA_DIR=/data
+ENV RAPIG_DATA_DIR=/data
 EXPOSE 3000 8080
 CMD ["node", "--disable-warning=ExperimentalWarning", "main.js"]
