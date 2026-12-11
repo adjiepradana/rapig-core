@@ -5,6 +5,7 @@ import http from 'node:http';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { initAll, closeAll } from './dbManager.js';
 import { getSecrets } from '../shared/secrets.js';
+import { MAX_IMPORT_BYTES } from '../shared/limits.js';
 import { HttpError } from './handlers/common.js';
 import * as frontoffice from './handlers/frontofficeRepo.js';
 import * as backoffice from './handlers/backofficeRepo.js';
@@ -16,7 +17,6 @@ import * as nasabah from './handlers/nasabahRepo.js';
 const HOST = process.env.CLUSTER_HOST || '127.0.0.1';
 const PORT = Number(process.env.CLUSTER_PORT || 9001);
 const MAX_BODY = 2 * 1024 * 1024;
-const MAX_IMPORT = 20 * 1024 * 1024;
 const REPOS = { frontoffice, backoffice, transactions };
 
 const tokenDigest = createHash('sha256').update(getSecrets().internalToken).digest();
@@ -115,7 +115,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, exportData(url.searchParams.get('dataset'), { sensitive: url.searchParams.get('sensitive') === '1' }), startedAt);
       }
       if (rest.join('/') === 'import' && req.method === 'POST') {
-        const buffer = await readRaw(req, MAX_IMPORT);
+        const buffer = await readRaw(req, MAX_IMPORT_BYTES);
         return send(res, 200, runImport(buffer, {
           commit: url.searchParams.get('commit') === '1',
           actor: actorFrom(req),

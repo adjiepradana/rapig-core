@@ -1,6 +1,6 @@
 # rapig-core
 
-Raja Emas Indonesia — Native API Gateway & Multi-Cluster DB
+rapig-core — Native API Gateway & Multi-Cluster DB
 
 Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan **Node.js murni tanpa dependensi** (`node:http`, `node:stream`, `node:crypto`, `node:sqlite`).
 
@@ -83,7 +83,7 @@ npm run demo     # smoke test keamanan end-to-end terhadap gateway yang sedang b
 
 Saat pertama kali dijalankan, `main.js` membuat:
 
-- `data/.secrets.json`: master key AES, secret JWT, dan token internal (mode 600). Bisa diganti lewat env `RAJA_MASTER_KEY`, `RAJA_JWT_SECRET`, `RAJA_INTERNAL_TOKEN`.
+- `data/.secrets.json`: master key AES, secret JWT, dan token internal (mode 600). Bisa diganti lewat env `RAPIG_MASTER_KEY`, `RAPIG_JWT_SECRET`, `RAPIG_INTERNAL_TOKEN`.
 - `data/bootstrap-credentials.json`: password admin dashboard + API key demo cabang. **Pindahkan isinya ke tempat aman lalu hapus berkasnya.**
 - Data demo di ketiga klaster, hanya jika dijalankan dengan `SEED_DEMO=1` (default: database kosong).
 
@@ -128,14 +128,16 @@ Klaster data engine juga menyediakan `GET /internal/analytics/summary`, yang han
 
 ## Import & export database
 
-Dashboard → menu **Data**. Terima CSV/TSV, JSON (array baris atau objek berisi beberapa array), dan SQLite; maks. 20 MB / 50.000 baris. Excel belum didukung (simpan sebagai CSV).
+Dashboard → menu **Data**. Terima CSV/TSV, JSON (array baris atau objek berisi beberapa array), dan SQLite; maks. 100 MB / 2.000.000 baris. Excel belum didukung (simpan sebagai CSV).
+
+Berkas besar butuh waktu dan memori: 100 MB (±1 juta baris) memakan 2–4 menit **per langkah** (pratinjau, lalu impor) dan RAM sekitar 2 GB. **Selama itu data engine tidak melayani request lain**, jadi impor di luar jam operasional. Bila dashboard menyerah setelah 5 menit, impor tetap berjalan di belakang; cek datanya dulu sebelum mengulang (mengulang aman, data yang sudah ada dilewati).
 
 - Tiap baris diarahkan ke klaster dari jabatan/divisi/aktivitasnya; kolom `klaster` dapat dipakai untuk menentukan tujuan secara eksplisit. Daftar kolom yang dikenali ada di halaman Upload Data.
 - **Pratinjau** menjalankan impor lalu membatalkannya (rollback), jadi tidak ada yang tersimpan sampai tombol impor ditekan.
 - Validasi, enkripsi, dan audit trail sama dengan input manual. NIP, nomor telepon, dan transaksi yang sudah ada dilewati (tidak ditimpa).
 - Transaksi jual/beli wajib punya tanggal dan nomor telepon pada baris yang sama (tidak ada penggabungan antar-tabel).
 
-**Export:** nasabah, transaksi, frontoffice, backoffice (CSV atau JSON), atau semua sekaligus (JSON). Dengan *Sertakan data sensitif*, berkas bisa diimpor kembali (backup / pindah database); tanpa itu nomor telepon disamarkan. Setiap export tercatat di log. Berkas hasil export **tidak terenkripsi**. Untuk impor ulang tetap berlaku batas 20 MB / 50.000 baris per berkas. Akun pengguna, API key, dan audit trail tidak ikut diexport.
+**Export:** nasabah, transaksi, frontoffice, backoffice (CSV atau JSON), atau semua sekaligus (JSON). Dengan *Sertakan data sensitif*, berkas bisa diimpor kembali (backup / pindah database); tanpa itu nomor telepon disamarkan. Setiap export tercatat di log. Berkas hasil export **tidak terenkripsi**. Untuk impor ulang tetap berlaku batas 100 MB / 2.000.000 baris per berkas. Akun pengguna, API key, dan audit trail tidak ikut diexport.
 
 ## API Nasabah
 
@@ -148,6 +150,13 @@ Alias `/api/nasabah` mengikuti kebijakan dan scope klaster `transactions` (API k
 | `GET /api/nasabah/:id` | Satu nasabah |
 | `POST /api/nasabah` | Daftarkan: `nama_user, no_telepon, provinsi, kota_kabupaten, kecamatan` |
 | `POST /api/nasabah/import` | Migrasi: `{"commit": false, "data": [{nama, no_telepon, kota, kecamatan, status_transaksi}]}`, maks. 1000 baris; `commit: false` = pratinjau |
+
+**Kolom bebas.** Selain kolom tetap, nasabah boleh punya kolom apa saja mengikuti data sumbernya (maks. 50 kolom, 500 karakter per isi). Kolom itu ada di `data_tambahan`:
+
+- Impor (berkas atau `POST /api/nasabah/import`): kolom yang bukan kolom tetap otomatis disimpan. Nama kolom diseragamkan (`Hobi Favorit` → `hobi_favorit`). Untuk nasabah yang sudah ada, hanya kolom yang belum dimiliki yang ditambahkan.
+- `POST /api/nasabah` dan `PATCH /transactions/users/:id` menerima `"data_tambahan": {"hobi": "memancing"}`. Pada `PATCH`, isi `null` menghapus kolom.
+- Isinya dienkripsi, jadi tidak bisa dipakai untuk filter atau pencarian. Kolom bernama pribadi (NIK, alamat, email, rekening, gaji, tanggal lahir, nomor HP, dan sejenisnya) hanya tampil untuk admin dengan `include_sensitive=1` dan di export dengan data sensitif. Penentuannya berdasarkan **nama kolom**, bukan isinya.
+- Bila data punya kolom `jabatan`, `pekerjaan`, atau `divisi`, tambahkan kolom `klaster` bernilai `transaksi` agar baris tidak dianggap karyawan.
 
 Contoh klien siap pakai: [`scripts/nasabah-client.js`](scripts/nasabah-client.js). Berkas besar (CSV/JSON/SQLite) lebih mudah lewat menu **Data**.
 

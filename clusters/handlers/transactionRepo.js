@@ -5,7 +5,8 @@
 //   transaction as its audit entry, so there is never a write without an audit record.
 import { createHash } from 'node:crypto';
 import { getDb, withTransaction } from '../dbManager.js';
-import { encrypt, decrypt, blindIndex, PURPOSE } from '../cryptoVault.js';
+import { encrypt, decrypt, encryptJson, decryptJson, blindIndex, PURPOSE } from '../cryptoVault.js';
+import { extraColumnName, isPrivateColumn } from '../import/classify.js';
 import {
   HttpError, validate, pagination, buildWhere, parseId, isUniqueViolation, notFound, forbidden, nowIso,
 } from './common.js';
@@ -29,6 +30,49 @@ const RECORD_SPEC = {
   gramasi: { type: 'number', required: true, min: 0.001, max: 100000 },
   nominal: { type: 'int', required: true, min: 1, max: 1e13 },
 };
+
+const MAX_EXTRA_COLUMNS = 50;
+const MAX_EXTRA_VALUE = 500;
+const invalid = (message) => new HttpError(422, 'VALIDATION_FAILED', 'validation failed', [message]);
+
+/** Free-form columns -> { name: string | null }. null (or "") means "remove this column" in a PATCH. */
+function cleanExtra(input) {
+  if (input === undefined || input === null) return {};
+  if (typeof input !== 'object' || Array.isArray(input)) throw invalid('data_tambahan must be an object');
+  const out = new Map();
+  for (const [column, raw] of Object.entries(input)) {
+    const name = extraColumnName(column);
+    if (!name) throw invalid(`data_tambahan.${column} is not a usable column name`);
+    if (name.length > 50) throw invalid(`nama kolom terlalu panjang (maks. 50): ${name.slice(0, 50)}`);
+    if (raw !== null && !['string', 'number', 'boolean'].includes(typeof raw)) throw invalid(`data_tambahan.${name} must be text or a number`);
+    const value = raw === null ? '' : String(raw).trim();
+    if (value.length > MAX_EXTRA_VALUE) throw invalid(`isi kolom ${name} terlalu panjang (maks. ${MAX_EXTRA_VALUE})`);
+    out.set(name, value === '' ? null : value);
+  }
+  return Object.fromEntries(out);
+}
+
+const readExtra = (row) => (row.data_tambahan_enc ? decryptJson(row.data_tambahan_enc, PURPOSE.CUSTOMER_EXTRA) : {});
+
+/** Drops empty columns and returns the value to store (NULL when nothing is left). */
+function sealExtra(extra) {
+  const entries = Object.entries(extra).filter(([, v]) => v !== null);
+  if (entries.length > MAX_EXTRA_COLUMNS) throw invalid(`maksimal ${MAX_EXTRA_COLUMNS} kolom tambahan per nasabah`);
+  return entries.length ? encryptJson(Object.fromEntries(entries), PURPOSE.CUSTOMER_EXTRA) : null;
+}
+
+/** Import: fills in columns a customer does not have yet (never overwrites). Returns true if changed. */
+export function addExtraColumns(id, input, actor, requestId) {
+  const extra = cleanExtra(input);
+  const d = db();
+  const stored = readExtra(d.prepare('SELECT data_tambahan_enc FROM transaction_users WHERE id = ?').get(id));
+  const added = Object.keys(extra).filter((k) => extra[k] !== null && !Object.hasOwn(stored, k));
+  if (!added.length) return false;
+  const merged = { ...stored, ...Object.fromEntries(added.map((k) => [k, extra[k]])) };
+  d.prepare('UPDATE transaction_users SET data_tambahan_enc = ?, updated_at = ? WHERE id = ?').run(sealExtra(merged), nowIso(), id);
+  appendAudit(d, { requestId, actor, action: 'USER_ADD_COLUMNS', entity: 'transaction_users', entityId: id, payload: added });
+  return true;
+}
 
 /** Normalizes Indonesian phone numbers to 08xxxxxxxx form. */
 export function normalizePhone(raw) {
@@ -75,8 +119,11 @@ export function verifyAuditChain() {
 
 function presentUser(row, reveal) {
   if (!row) return row;
-  const { no_telepon, no_telepon_idx, no_telepon_mask, ...rest } = row;
+  const { no_telepon, no_telepon_idx, no_telepon_mask, data_tambahan_enc, ...rest } = row;
   rest.no_telepon = no_telepon_mask;
+  try {
+    rest.data_tambahan = Object.fromEntries(Object.entries(readExtra(row)).filter(([k]) => reveal || !isPrivateColumn(k)));
+  } catch { rest.data_tambahan_error = 'decryption failed'; }
   rest.pernah_transaksi = Boolean(rest.status_jual || rest.status_beli || rest.transaksi_lama);
   if (reveal) {
     try { rest.no_telepon = decrypt(no_telepon, PURPOSE.CUSTOMER_PHONE); } catch { rest.no_telepon_error = 'decryption failed'; }
@@ -115,20 +162,21 @@ function listUsers(query, actor) {
 export function registerUser(body, actor, requestId, { waktu = null } = {}) {
   const v = validate(body, USER_SPEC);
   const phone = normalizePhone(v.no_telepon);
+  const extra = cleanExtra(body.data_tambahan);
   const d = db();
   try {
     return withTransaction(d, () => {
       const u = d.prepare(`
-        INSERT INTO transaction_users (nama_user, no_telepon, no_telepon_idx, no_telepon_mask, provinsi, kota_kabupaten, kecamatan, cabang_toko)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        INSERT INTO transaction_users (nama_user, no_telepon, no_telepon_idx, no_telepon_mask, provinsi, kota_kabupaten, kecamatan, cabang_toko, data_tambahan_enc)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         v.nama_user, encrypt(phone, PURPOSE.CUSTOMER_PHONE), blindIndex(phone, PURPOSE.CUSTOMER_PHONE), maskPhone(phone),
-        v.provinsi, v.kota_kabupaten, v.kecamatan, actor.cabang ?? v.cabang_toko ?? null,
+        v.provinsi, v.kota_kabupaten, v.kecamatan, actor.cabang ?? v.cabang_toko ?? null, sealExtra(extra),
       );
       const userId = Number(u.lastInsertRowid);
       if (waktu) d.prepare('UPDATE transaction_users SET created_at = ? WHERE id = ?').run(waktu, userId);
       const t = d.prepare(`INSERT INTO gold_transactions (user_id, jenis_aktivitas, gramasi, nominal, request_id, waktu_transaksi)
                            VALUES (?, 'HANYA_DAFTAR', 0, 0, ?, ?)`).run(userId, requestId ?? null, waktu ?? nowIso());
-      appendAudit(d, { requestId, actor, action: 'USER_REGISTER', entity: 'transaction_users', entityId: userId, payload: { ...v, no_telepon: phone } });
+      appendAudit(d, { requestId, actor, action: 'USER_REGISTER', entity: 'transaction_users', entityId: userId, payload: { ...v, no_telepon: phone, data_tambahan: extra } });
       appendAudit(d, { requestId, actor, action: 'HANYA_DAFTAR', entity: 'gold_transactions', entityId: Number(t.lastInsertRowid), payload: { userId } });
       return { status: 201, body: { data: presentUser(getUser(userId), false) } };
     });
@@ -139,7 +187,11 @@ export function registerUser(body, actor, requestId, { waktu = null } = {}) {
 }
 
 function updateUser(id, body, actor, requestId) {
-  const v = validate(body, USER_SPEC, { partial: true });
+  const extra = cleanExtra(body?.data_tambahan);
+  const hasExtra = Object.keys(extra).length > 0;
+  // A PATCH may change only free columns, which validate() does not know about.
+  const onlyExtra = hasExtra && !Object.keys(USER_SPEC).some((k) => k in body);
+  const v = onlyExtra ? {} : validate(body, USER_SPEC, { partial: true });
   const d = db();
   if (actor.cabang && v.cabang_toko && v.cabang_toko !== actor.cabang) throw forbidden(`API key is bound to cabang "${actor.cabang}"`);
   const cols = {};
@@ -154,10 +206,11 @@ function updateUser(id, body, actor, requestId) {
   }
   try {
     return withTransaction(d, () => {
-      ownUser(id, actor);
+      const row = ownUser(id, actor);
+      if (hasExtra) cols.data_tambahan_enc = sealExtra({ ...readExtra(row), ...extra });
       const sets = [...Object.keys(cols).map((k) => `${k} = :${k}`), 'updated_at = :now'].join(', ');
       d.prepare(`UPDATE transaction_users SET ${sets} WHERE id = :id`).run({ ...cols, now: nowIso(), id });
-      appendAudit(d, { requestId, actor, action: 'USER_UPDATE', entity: 'transaction_users', entityId: id, payload: v });
+      appendAudit(d, { requestId, actor, action: 'USER_UPDATE', entity: 'transaction_users', entityId: id, payload: hasExtra ? { ...v, data_tambahan: extra } : v });
       return { data: presentUser(getUser(id), false) };
     });
   } catch (err) {

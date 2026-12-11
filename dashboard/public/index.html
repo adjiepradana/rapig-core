@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>Raja Emas Indonesia — Control Plane</title>
+  <title>rapig-core — Control Plane</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -12,7 +12,7 @@
   <!-- Login -->
   <section id="login-view" class="login" hidden>
     <form id="login-form" class="card login-card">
-      <div class="brand brand-lg"><div><strong>Raja Emas Indonesia</strong><small>API Gateway Control Plane</small></div></div>
+      <div class="brand brand-lg"><div><strong>rapig-core</strong><small>API Gateway Control Plane</small></div></div>
       <label>Username <input name="username" autocomplete="username" required></label>
       <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
       <button class="btn primary" type="submit">Masuk</button>
@@ -23,7 +23,7 @@
   <!-- App -->
   <div id="app-view" class="layout" hidden>
     <aside class="sidebar">
-      <div class="brand"><div><strong>Raja Emas</strong><small>Control Plane</small></div></div>
+      <div class="brand"><div><strong>rapig-core</strong><small>Control Plane</small></div></div>
       <nav id="nav">
         <button data-tab="overview" class="active"><span class="icon" aria-hidden="true">&#xf625;</span>Ringkasan</button>
         <button data-tab="policies"><span class="icon" aria-hidden="true">&#xf1de;</span>Kebijakan</button>
@@ -239,7 +239,7 @@
 
       <!-- Import -->
       <section data-panel="import" hidden>
-        <header class="page-head"><h1>Import &amp; Export</h1><span class="muted">import: CSV, JSON, atau SQLite · maks. 20 MB / 50.000 baris · otomatis dikelompokkan ke klaster</span></header>
+        <header class="page-head"><h1>Import &amp; Export</h1><span class="muted">import: CSV, JSON, atau SQLite · maks. 100 MB / 2.000.000 baris · otomatis dikelompokkan ke klaster</span></header>
         <div class="card">
           <h3>Export database</h3>
           <form id="export-form" class="filters">
@@ -270,6 +270,7 @@
           <p><strong>Backoffice</strong> (divisi HRD / Finance / Audit / IT / Legal): <code>nip, nama, divisi, asal_kota</code>; sensitif (dienkripsi): <code>nik, alamat, no_rekening, npwp, gaji, no_telepon</code></p>
           <p><strong>Transaksi</strong>: <code>nama, no_telepon, provinsi, kota, kecamatan, jenis_transaksi, gramasi, nominal, tanggal</code> (jual/beli wajib bertanggal)</p>
           <p><strong>Migrasi nasabah</strong>: <code>nama, no_telepon, kota, kecamatan</code>, opsional <code>provinsi, status_transaksi, pernah_jual, pernah_beli</code> (ya / tidak)</p>
+          <p><strong>Kolom bebas nasabah</strong>: kolom lain pada baris transaksi/nasabah ikut disimpan (terenkripsi) dan tampil di menu Nasabah. Kolom pribadi (NIK, alamat, email, rekening, dan sejenisnya) hanya keluar di export dengan data sensitif.</p>
           <p class="muted">Kolom <code>klaster</code> (frontoffice / backoffice / transaksi) boleh ditambahkan untuk menentukan tujuan secara eksplisit. NIP, nomor telepon, atau transaksi yang sudah ada akan dilewati.</p>
         </details>
       </section>

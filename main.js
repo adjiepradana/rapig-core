@@ -68,7 +68,7 @@ function notifyDashboard(msg) {
 
 function start(name) {
   const child = fork(join(ROOT_DIR, SERVICES[name].script), [], {
-    env: { ...process.env, RAJA_SERVICE: name },
+    env: { ...process.env, RAPIG_SERVICE: name },
     execArgv: ['--disable-warning=ExperimentalWarning'],
   });
   children[name] = child;

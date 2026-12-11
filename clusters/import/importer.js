@@ -7,7 +7,7 @@ import * as frontoffice from '../handlers/frontofficeRepo.js';
 import * as backoffice from '../handlers/backofficeRepo.js';
 import * as transactions from '../handlers/transactionRepo.js';
 import { parseUpload } from './parsers.js';
-import { classify, fieldForColumn } from './classify.js';
+import { classify, fieldForColumn, extraColumnName } from './classify.js';
 
 const CLUSTERS = ['frontoffice', 'backoffice', 'transactions'];
 const REPOS = { frontoffice, backoffice };
@@ -33,12 +33,13 @@ function importTransaction({ body, waktu, flags }, ctx) {
     const isNew = !userId;
     if (isNew) userId = transactions.registerUser(profile, ctx.actor, ctx.requestId, { waktu }).body.data.id;
     const flagged = transactions.markTransacted(userId, flags, ctx.actor, ctx.requestId);
-    if (jenis_aktivitas === 'HANYA_DAFTAR') return isNew ? 'inserted' : (flagged ? 'updated' : 'skipped');
+    const enriched = !isNew && transactions.addExtraColumns(userId, profile.data_tambahan, ctx.actor, ctx.requestId);
+    if (jenis_aktivitas === 'HANYA_DAFTAR') return isNew ? 'inserted' : (flagged || enriched ? 'updated' : 'skipped');
     // The ledger is append-only: skip entries that were already there before this import.
     const duplicate = db.prepare(`SELECT 1 FROM gold_transactions WHERE user_id = ? AND jenis_aktivitas = ?
                                   AND gramasi = ? AND nominal = ? AND waktu_transaksi = ? AND id <= ?`)
       .get(userId, jenis_aktivitas, Math.round(Number(gramasi) * 10000) / 10000 || 0, Number(nominal) || 0, waktu, ctx.ledgerHead);
-    if (duplicate) return 'skipped';
+    if (duplicate) return enriched ? 'updated' : 'skipped';
     transactions.createRecord({ user_id: userId, jenis_aktivitas, gramasi, nominal }, ctx.actor, ctx.requestId, { waktu });
     return 'inserted';
   });
@@ -60,9 +61,10 @@ export function runImport(buffer, { commit = false, actor, requestId = null }) {
   const columns = new Set();
   for (const { record } of rows) for (const c of Object.keys(record)) columns.add(c);
 
+  const kept = new Set(); // unknown columns that were stored as customer data_tambahan
   const result = {
     committed: commit, format, totalRows: rows.length,
-    ignoredColumns: [...columns].filter((c) => !fieldForColumn(c)),
+    ignoredColumns: [], extraColumns: [],
     clusters: Object.fromEntries(CLUSTERS.map((c) => [c, { inserted: 0, updated: 0, skipped: 0, failed: 0, categories: {} }])),
     unclassified: 0, errors: [],
   };
@@ -84,6 +86,7 @@ export function runImport(buffer, { commit = false, actor, requestId = null }) {
       try {
         const outcome = importRow(item, ctx);
         tally[outcome]++;
+        if (item.cluster === 'transactions') for (const name of Object.keys(item.body.data_tambahan)) kept.add(name);
         if (outcome !== 'inserted') continue;
         for (const name of CATEGORIES[item.cluster]) {
           let value = String(item.body[name] ?? '').trim().replace(/\s+/g, ' ');
@@ -104,6 +107,8 @@ export function runImport(buffer, { commit = false, actor, requestId = null }) {
     for (const db of open) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } }
   }
 
+  result.extraColumns = [...kept];
+  result.ignoredColumns = [...columns].filter((c) => !fieldForColumn(c) && !kept.has(extraColumnName(c)));
   for (const tally of Object.values(result.clusters)) {
     for (const [name, bucket] of Object.entries(tally.categories)) {
       tally.categories[name] = [...bucket].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([k, total]) => ({ key: k, total }));

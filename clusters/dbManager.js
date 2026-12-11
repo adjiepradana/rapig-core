@@ -172,6 +172,7 @@ export function getDb(name) {
   if (name === 'transactions') {
     addColumn(db, 'transaction_users', 'transaksi_lama INTEGER NOT NULL DEFAULT 0 CHECK (transaksi_lama IN (0,1))');
     addColumn(db, 'transaction_users', 'cabang_toko TEXT'); // NULL = registered centrally; branch keys cannot see it
+    addColumn(db, 'transaction_users', 'data_tambahan_enc TEXT'); // free-form customer columns, AES-256-GCM(JSON)
     db.exec('CREATE INDEX IF NOT EXISTS idx_tu_cabang ON transaction_users(cabang_toko)');
   }
   cacheStatements(db);

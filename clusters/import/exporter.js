@@ -4,8 +4,14 @@
 import { getDb } from '../dbManager.js';
 import { decrypt, decryptJson, PURPOSE } from '../cryptoVault.js';
 import { HttpError } from '../handlers/common.js';
+import { isPrivateColumn } from './classify.js';
 
 const yesNo = (v) => (v ? 'ya' : 'tidak');
+
+/** Free customer columns, flattened back into ordinary columns. */
+const extra = (r, sensitive) => (r.data_tambahan_enc
+  ? Object.fromEntries(Object.entries(decryptJson(r.data_tambahan_enc, PURPOSE.CUSTOMER_EXTRA)).filter(([k]) => sensitive || !isPrivateColumn(k)))
+  : {});
 
 const DATASETS = {
   frontoffice: () => getDb('frontoffice').prepare('SELECT * FROM frontoffice_employees ORDER BY id').all()
@@ -25,6 +31,7 @@ const DATASETS = {
       provinsi: r.provinsi, kota: r.kota_kabupaten, kecamatan: r.kecamatan,
       pernah_jual: yesNo(r.status_jual), pernah_beli: yesNo(r.status_beli), status_transaksi: yesNo(r.transaksi_lama),
       tanggal_daftar: r.created_at,
+      ...extra(r, sensitive),
     })),
   transaksi: (sensitive) => getDb('transactions').prepare(`
       SELECT u.nama_user, u.cabang_toko, u.no_telepon, u.no_telepon_mask, u.provinsi, u.kota_kabupaten, u.kecamatan,

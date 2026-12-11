@@ -1,7 +1,7 @@
 {
   "name": "rapig-core",
   "version": "1.0.0",
-  "description": "Raja Emas Indonesia — API Gateway & Multi-Cluster Database (zero-dependency native Node.js)",
+  "description": "rapig-core — API Gateway & Multi-Cluster Database (zero-dependency native Node.js)",
   "type": "module",
   "private": true,
   "engines": {

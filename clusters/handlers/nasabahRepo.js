@@ -7,7 +7,7 @@ import { runImport } from '../import/importer.js';
 import { fieldForColumn } from '../import/classify.js';
 
 const MAX_API_ROWS = 1000; // keeps one request well inside the gateway's upstream timeout
-const PROFILE_FIELDS = new Set(['nama', 'no_telepon', 'provinsi', 'kota', 'kecamatan', 'status_jual', 'status_beli', 'transaksi', 'cabang_toko']);
+const LEDGER_FIELDS = new Set(['klaster', 'jenis_aktivitas', 'gramasi', 'nominal', 'waktu', 'tanggal_daftar']);
 
 export const HAS_TRANSACTED = '(status_jual = 1 OR status_beli = 1 OR transaksi_lama = 1)';
 const GROUPS = {
@@ -49,10 +49,10 @@ function importRows(body, actor, requestId) {
   const rows = body?.data;
   if (!Array.isArray(rows) || !rows.length) throw new HttpError(422, 'VALIDATION_FAILED', 'validation failed', ['data must be a non-empty array']);
   if (rows.length > MAX_API_ROWS) throw new HttpError(413, 'IMPORT_TOO_MANY_ROWS', `maksimal ${MAX_API_ROWS} baris per request`);
-  // Profile columns only: ledger entries are append-only and go through /records or the dashboard upload.
+  // Profile and free columns only: ledger entries are append-only and go through /records or the dashboard upload.
   const profiles = rows.map((row) => ({
     klaster: 'transaksi',
-    ...Object.fromEntries(Object.entries(row ?? {}).filter(([column]) => PROFILE_FIELDS.has(fieldForColumn(column)))),
+    ...Object.fromEntries(Object.entries(row ?? {}).filter(([column]) => !LEDGER_FIELDS.has(fieldForColumn(column)))),
   }));
   const out = runImport(Buffer.from(JSON.stringify(profiles)), { commit: body.commit === true, actor, requestId });
   const { inserted, updated, skipped, failed } = out.clusters.transactions;

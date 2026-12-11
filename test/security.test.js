@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 const dir = mkdtempSync(join(tmpdir(), 're-sec-'));
-process.env.RAJA_DATA_DIR = dir;
-for (const k of ['RAJA_MASTER_KEY', 'RAJA_JWT_SECRET', 'RAJA_INTERNAL_TOKEN']) process.env[k] ??= randomBytes(32).toString('hex');
+process.env.RAPIG_DATA_DIR = dir;
+for (const k of ['RAPIG_MASTER_KEY', 'RAPIG_JWT_SECRET', 'RAPIG_INTERNAL_TOKEN']) process.env[k] ??= randomBytes(32).toString('hex');
 
 const tx = await import('../clusters/handlers/transactionRepo.js');
 const nasabah = await import('../clusters/handlers/nasabahRepo.js');

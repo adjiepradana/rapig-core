@@ -8,10 +8,10 @@ import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 const dir = mkdtempSync(join(tmpdir(), 're-test-'));
-process.env.RAJA_DATA_DIR = dir;
-process.env.RAJA_MASTER_KEY ??= randomBytes(32).toString('hex');
-process.env.RAJA_JWT_SECRET ??= randomBytes(32).toString('hex');
-process.env.RAJA_INTERNAL_TOKEN ??= randomBytes(32).toString('hex');
+process.env.RAPIG_DATA_DIR = dir;
+process.env.RAPIG_MASTER_KEY ??= randomBytes(32).toString('hex');
+process.env.RAPIG_JWT_SECRET ??= randomBytes(32).toString('hex');
+process.env.RAPIG_INTERNAL_TOKEN ??= randomBytes(32).toString('hex');
 
 const { runImport } = await import('../clusters/import/importer.js');
 const { parseCsv } = await import('../clusters/import/parsers.js');
@@ -135,4 +135,36 @@ test('export round-trips: re-import adds nothing, and masked export hides privat
   const masked = JSON.stringify(exportData('semua'));
   assert.ok(!masked.includes('081234567890') && !masked.includes('3201000000000001'));
   assert.equal(toCsv([{ a: '=1+1', b: 'x,y' }]), '﻿a,b\r\n\'=1+1,"x,y"\r\n');
+});
+
+test('free customer columns are kept, encrypted, editable and round-trip through export', async () => {
+  const nasabah = await import('../clusters/handlers/nasabahRepo.js');
+  const tx = await import('../clusters/handlers/transactionRepo.js');
+  const { exportData } = await import('../clusters/import/exporter.js');
+  const call = (method, path, body, query = '', as = actor) => nasabah.handle({ method, segments: path.split('/'), body, actor: as, query: new URLSearchParams(query) });
+  const row = { nama: 'Bebas', no_telepon: '081377700001', kota: 'Kota Bebas', kecamatan: 'Satu', 'Hobi Favorit': 'memancing', NIK: '3200000000000099', __proto_x: '1' };
+
+  call('POST', 'nasabah/import', { commit: true, data: [row] });
+  const [{ id, data_tambahan }] = call('GET', 'nasabah', undefined, 'kota=Kota Bebas').data;
+  assert.deepEqual(data_tambahan, { hobi_favorit: 'memancing', proto_x: '1' });
+  assert.equal(call('GET', `nasabah/${id}`, undefined, 'include_sensitive=1').data.data_tambahan.nik, '3200000000000099');
+  assert.ok(!getDb('transactions').prepare('SELECT data_tambahan_enc AS e FROM transaction_users WHERE id = ?').get(id).e.includes('memancing'));
+
+  // Re-import adds new columns only; it never overwrites.
+  const again = call('POST', 'nasabah/import', { commit: true, data: [{ ...row, 'Hobi Favorit': 'lain', sumber: 'pameran' }] });
+  assert.equal(again.updated, 1);
+
+  const patch = (body) => tx.handle({ method: 'PATCH', segments: ['users', String(id)], body, actor, query: new URLSearchParams() }).data.data_tambahan;
+  assert.deepEqual(patch({ data_tambahan: { proto_x: null, catatan: 'VIP' } }), { hobi_favorit: 'memancing', sumber: 'pameran', catatan: 'VIP' });
+  assert.throws(() => patch({ data_tambahan: { nama: 'x' } }), /validation failed/);
+  assert.throws(() => patch({ data_tambahan: { catatan: 'x'.repeat(501) } }), /validation failed/);
+
+  const find = (sensitive) => exportData('nasabah', { sensitive }).nasabah.find((r) => r.nama === 'Bebas');
+  assert.equal(find(false).hobi_favorit, 'memancing');
+  assert.equal(find(false).nik, undefined);
+  assert.equal(find(true).nik, '3200000000000099');
+
+  const file = runImport(Buffer.from('nama,no_telepon,kota,kecamatan,Warna\nKedua,081377700002,Kota Bebas,Satu,biru\n'), { actor });
+  assert.deepEqual([file.extraColumns, file.ignoredColumns], [['warna'], []]);
+  assert.ok(verifyAuditChain().valid);
 });

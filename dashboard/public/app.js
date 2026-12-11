@@ -1,4 +1,4 @@
-// Raja Emas Control Plane — vanilla ES modules, fetch API + EventSource. No framework.
+// rapig-core Control Plane — vanilla ES modules, fetch API + EventSource. No framework.
 // All untrusted data is inserted with textContent (never innerHTML).
 
 const CLUSTERS = ['frontoffice', 'backoffice', 'transactions'];
@@ -65,7 +65,7 @@ async function api(method, path, body) {
   const res = await fetch(path, {
     method,
     credentials: 'same-origin',
-    headers: { 'x-requested-with': 'raja-emas-dashboard', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    headers: { 'x-requested-with': 'rapig-core-dashboard', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
@@ -580,7 +580,7 @@ async function sendImport(commit) {
   const res = await fetch(`/api/import?${qs({ commit: commit ? 1 : 0, name: importFile.name })}`, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'x-requested-with': 'raja-emas-dashboard', 'content-type': 'application/octet-stream' },
+    headers: { 'x-requested-with': 'rapig-core-dashboard', 'content-type': 'application/octet-stream' },
     body: importFile,
   });
   const json = await res.json().catch(() => ({}));
@@ -599,6 +599,7 @@ function renderImport(r) {
   const total = Object.values(r.clusters).reduce((s, c) => s + c.inserted + c.updated, 0);
   $('#import-summary').textContent = `${r.committed ? 'Selesai diimpor' : 'Pratinjau (belum disimpan)'}: ${r.format.toUpperCase()}, ${fmtNum(r.totalRows)} baris, `
     + `${fmtNum(total)} ${r.committed ? 'tersimpan' : 'siap diimpor'}, ${fmtNum(r.unclassified)} tidak terkategori.`
+    + (r.extraColumns.length ? ` Kolom tambahan nasabah: ${r.extraColumns.join(', ')}.` : '')
     + (r.ignoredColumns.length ? ` Kolom diabaikan: ${r.ignoredColumns.join(', ')}.` : '');
   $('#import-clusters').replaceChildren(...CLUSTERS.map((c) => {
     const t = r.clusters[c];
@@ -662,7 +663,7 @@ function bindImport() {
     e.preventDefault();
     importFile = form.elements.file.files[0];
     if (!importFile) return;
-    if (importFile.size > 20 * 1024 * 1024) { toast('Berkas melebihi 20 MB', true); return; }
+    if (importFile.size > 100 * 1024 * 1024) { toast('Berkas melebihi 100 MB', true); return; }
     $('#import-result').hidden = true;
     run(false);
   });
@@ -695,6 +696,7 @@ async function loadNasabah() {
     { label: 'Transaksi', num: true, fmt: (r) => fmtNum(r.transaksi) },
     { label: 'Belum', num: true, fmt: (r) => fmtNum(r.belum_transaksi) },
   ], clusters.data);
+  const extraColumns = [...new Set(list.data.flatMap((r) => Object.keys(r.data_tambahan ?? {})))];
   renderTable($('#ns-table'), [
     { label: 'ID', key: 'id', num: true },
     { label: 'Nama', key: 'nama_user' },
@@ -703,6 +705,7 @@ async function loadNasabah() {
     { label: 'Kecamatan', key: 'kecamatan' },
     { label: 'Cabang', fmt: (r) => r.cabang_toko ?? 'pusat' },
     { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.pernah_transaksi ? 'status-up' : 'status-warn'}` }, r.pernah_transaksi ? 'transaksi' : 'belum') },
+    ...extraColumns.map((name) => ({ label: name.replaceAll('_', ' '), fmt: (r) => r.data_tambahan?.[name] ?? '–' })),
   ], list.data);
   renderPager($('#ns-pager'), list, (o) => { nsState.offset = o; loadNasabah().catch(fail); });
 }

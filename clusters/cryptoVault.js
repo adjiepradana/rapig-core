@@ -49,5 +49,6 @@ export function blindIndex(value, purpose) {
 export const PURPOSE = Object.freeze({
   BACKOFFICE_PII: 'backoffice.data_sensitif',
   CUSTOMER_PHONE: 'transactions.no_telepon',
+  CUSTOMER_EXTRA: 'transactions.data_tambahan',
   API_HMAC_SECRET: 'control.api_hmac_secret',
 });

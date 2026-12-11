@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT_DIR = fileURLToPath(new URL('..', import.meta.url));
-export const DATA_DIR = process.env.RAJA_DATA_DIR || join(ROOT_DIR, 'data');
-export const CONFIG_DIR = process.env.RAJA_CONFIG_DIR || join(ROOT_DIR, 'config');
+export const DATA_DIR = process.env.RAPIG_DATA_DIR || join(ROOT_DIR, 'data');
+export const CONFIG_DIR = process.env.RAPIG_CONFIG_DIR || join(ROOT_DIR, 'config');
 export const POLICIES_PATH = join(CONFIG_DIR, 'policies.json');
 
 const SECRETS_FILE = join(DATA_DIR, '.secrets.json');
@@ -30,9 +30,9 @@ export function getSecrets() {
   let file = {};
   if (existsSync(SECRETS_FILE)) file = JSON.parse(readFileSync(SECRETS_FILE, 'utf8'));
   const s = {
-    masterKey: process.env.RAJA_MASTER_KEY || file.masterKey,
-    jwtSecret: process.env.RAJA_JWT_SECRET || file.jwtSecret,
-    internalToken: process.env.RAJA_INTERNAL_TOKEN || file.internalToken,
+    masterKey: process.env.RAPIG_MASTER_KEY || file.masterKey,
+    jwtSecret: process.env.RAPIG_JWT_SECRET || file.jwtSecret,
+    internalToken: process.env.RAPIG_INTERNAL_TOKEN || file.internalToken,
   };
   for (const [k, v] of Object.entries(s)) {
     if (!v) throw new Error(`Missing secret "${k}" (run main.js once or set env)`);

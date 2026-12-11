@@ -9,7 +9,7 @@ import { verifyPassword } from '../../shared/passwords.js';
 import { getSecrets } from '../../shared/secrets.js';
 import { sessionAlive } from '../../shared/sessions.js';
 
-export const JWT_ISSUER = 'raja-emas-gateway';
+export const JWT_ISSUER = 'rapig-core-gateway';
 
 export class GatewayError extends Error {
   constructor(status, code, message, headers = {}) {
@@ -154,7 +154,7 @@ export function authenticate(req, body) {
     };
   }
   throw new GatewayError(401, 'UNAUTHENTICATED', 'provide Authorization: Bearer <jwt> or X-API-Key + HMAC signature',
-    { 'www-authenticate': 'Bearer realm="raja-emas"' });
+    { 'www-authenticate': 'Bearer realm="rapig-core"' });
 }
 
 /** Cluster RBAC: method allowed for the cluster AND identity scoped to it. */

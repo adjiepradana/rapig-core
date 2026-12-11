@@ -33,8 +33,35 @@ const COLUMNS = {
 const LOOKUP = new Map(Object.entries(COLUMNS).flatMap(([field, names]) => names.map((n) => [n, field])));
 const SENSITIVE = ['nik', 'alamat', 'no_rekening', 'npwp', 'gaji', 'no_telepon'];
 
-const key = (s) => String(s).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+const key = (s) => String(s).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 export const fieldForColumn = (column) => LOOKUP.get(key(column)) ?? null;
+
+// Fields a customer row already has a place for. Every other column is kept as a free "data_tambahan" column.
+const CUSTOMER_FIELDS = new Set(['klaster', 'nama', 'cabang_toko', 'provinsi', 'kota', 'kecamatan', 'no_telepon',
+  'jenis_aktivitas', 'gramasi', 'nominal', 'waktu', 'status_jual', 'status_beli', 'transaksi', 'tanggal_daftar']);
+const PRIVATE_NAME = /(^|_)(nik|ktp|sim|paspor|npwp|gaji|penghasilan|email|lahir|ibu|password|pin|hp|wa|telp|telepon|phone)(_|\d|$)|rekening|alamat/;
+
+/** Normalized name of a free customer column, or null when the column is one of the fixed fields. */
+export function extraColumnName(column) {
+  const name = key(column);
+  return !name || name === 'data_tambahan' || CUSTOMER_FIELDS.has(LOOKUP.get(name)) ? null : name;
+}
+
+/** Private columns are only shown to admin (include_sensitive=1) and in sensitive exports. */
+export const isPrivateColumn = (name) => SENSITIVE.includes(LOOKUP.get(name)) || PRIVATE_NAME.test(name);
+
+function extraColumns(record) {
+  const nested = record.data_tambahan;
+  const source = nested && typeof nested === 'object' && !Array.isArray(nested) ? { ...record, ...nested } : record;
+  const out = new Map();
+  for (const [column, raw] of Object.entries(source)) {
+    const name = extraColumnName(column);
+    if (!name || raw === null || raw === undefined || typeof raw === 'object') continue;
+    const value = String(raw).trim();
+    if (value !== '' && !out.has(name)) out.set(name, value);
+  }
+  return Object.fromEntries(out);
+}
 
 const PEKERJAAN_ALIAS = { kasir: 'kasir', penaksir: 'penaksir', kepala_toko: 'kepala_toko', kepala_cabang: 'kepala_toko' };
 const DIVISI_ALIAS = { ...Object.fromEntries(DIVISI.map((d) => [key(d), d])), hr: 'HRD', keuangan: 'FINANCE', audit_internal: 'AUDIT', hukum: 'LEGAL' };
@@ -159,6 +186,7 @@ export function classify(record) {
     body: {
       nama_user: f.nama, cabang_toko: f.cabang_toko, no_telepon: phone, provinsi: f.provinsi ?? 'Tidak diketahui', kota_kabupaten: f.kota, kecamatan: f.kecamatan,
       jenis_aktivitas: aktivitas, gramasi: parseGram(f.gramasi), nominal: parseRupiah(f.nominal),
+      data_tambahan: extraColumns(record),
     },
   };
 }

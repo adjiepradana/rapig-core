@@ -5,14 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HttpError } from '../handlers/common.js';
 import { unescapeCell } from '../../shared/csv.js';
+import { MAX_IMPORT_ROWS } from '../../shared/limits.js';
 
-export const MAX_ROWS = 50_000;
 const SQLITE_MAGIC = 'SQLite format 3\0';
 
 const bad = (message) => new HttpError(422, 'IMPORT_UNREADABLE', message);
 
 function push(rows, source, line, record) {
-  if (rows.length >= MAX_ROWS) throw new HttpError(413, 'IMPORT_TOO_MANY_ROWS', `maksimal ${MAX_ROWS} baris per berkas`);
+  if (rows.length >= MAX_IMPORT_ROWS) throw new HttpError(413, 'IMPORT_TOO_MANY_ROWS', `maksimal ${MAX_IMPORT_ROWS} baris per berkas`);
   rows.push({ source, line, record });
 }
 

@@ -10,6 +10,7 @@ import { join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDb } from '../clusters/dbManager.js';
 import { getSecrets } from '../shared/secrets.js';
+import { MAX_IMPORT_BYTES } from '../shared/limits.js';
 import { signJwt, verifyJwt } from '../shared/jwt.js';
 import { verifyPassword } from '../shared/passwords.js';
 import { loadPolicies, savePolicies, CLUSTERS } from '../shared/policies.js';
@@ -24,7 +25,7 @@ const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '127.0.0.1';
 const CLUSTER_BASE = `http://${process.env.CLUSTER_HOST || '127.0.0.1'}:${process.env.CLUSTER_PORT || 9001}`;
 const PUBLIC_DIR = fileURLToPath(new URL('./public/', import.meta.url));
-const ISSUER = 'raja-emas-dashboard';
+const ISSUER = 'rapig-core-dashboard';
 const SESSION_COOKIE = 're_session';
 const SESSION_TTL = 8 * 3600;
 const CSRF_HEADER = 'x-requested-with';
@@ -280,7 +281,7 @@ async function api(req, res, path, query, user) {
     const body = format === 'json' ? JSON.stringify(out, null, 2) : toCsv(out[dataset]);
     res.writeHead(200, {
       'content-type': format === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8',
-      'content-disposition': `attachment; filename="raja-emas-${dataset}-${new Date().toISOString().slice(0, 10)}.${format}"`,
+      'content-disposition': `attachment; filename="rapig-core-${dataset}-${new Date().toISOString().slice(0, 10)}.${format}"`,
       'content-length': Buffer.byteLength(body), 'cache-control': 'no-store',
     });
     return res.end(body);
@@ -288,9 +289,9 @@ async function api(req, res, path, query, user) {
 
   // Bulk upload of a raw CSV / JSON / SQLite file; ?commit=1 writes, otherwise preview only.
   if (a === 'import' && !b && M === 'POST') {
-    const buffer = await readRaw(req, 20 * 1024 * 1024);
+    const buffer = await readRaw(req, MAX_IMPORT_BYTES);
     const commit = query.get('commit') === '1';
-    const out = await clusterFetch('POST', `/internal/import?commit=${commit ? 1 : 0}`, { raw: buffer, actor: user.sub, timeoutMs: 120_000 });
+    const out = await clusterFetch('POST', `/internal/import?commit=${commit ? 1 : 0}`, { raw: buffer, actor: user.sub, timeoutMs: 300_000 }); // 100 MB takes minutes
     if (commit) {
       const counts = Object.fromEntries(Object.entries(out.clusters).map(([k, v]) => [k, { inserted: v.inserted, updated: v.updated, skipped: v.skipped, failed: v.failed }]));
       adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_IMPORT', detail: {
@@ -334,7 +335,7 @@ async function handle(req, res) {
     if (!path.startsWith('/api/')) throw new ApiError(404, 'not found');
 
     // CSRF: mutating requests must carry a custom header (cannot be set cross-site without CORS).
-    if (req.method !== 'GET' && req.headers[CSRF_HEADER] !== 'raja-emas-dashboard') throw new ApiError(403, 'missing CSRF header');
+    if (req.method !== 'GET' && req.headers[CSRF_HEADER] !== 'rapig-core-dashboard') throw new ApiError(403, 'missing CSRF header');
 
     if (path === '/api/login' && req.method === 'POST') {
       const ip = clientIp(req);

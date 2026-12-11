@@ -6,9 +6,9 @@ import { randomBytes } from 'node:crypto';
 import { Readable, Writable, pipeline } from 'node:stream';
 import { readFileSync } from 'node:fs';
 
-process.env.RAJA_MASTER_KEY ??= randomBytes(32).toString('hex');
-process.env.RAJA_JWT_SECRET ??= randomBytes(32).toString('hex');
-process.env.RAJA_INTERNAL_TOKEN ??= randomBytes(32).toString('hex');
+process.env.RAPIG_MASTER_KEY ??= randomBytes(32).toString('hex');
+process.env.RAPIG_JWT_SECRET ??= randomBytes(32).toString('hex');
+process.env.RAPIG_INTERNAL_TOKEN ??= randomBytes(32).toString('hex');
 
 const { TokenBucketThrottle, readBodyLimited, PayloadTooLargeError } = await import('../gateway/middlewares/bandwidthLimit.js');
 const { SlidingWindowLimiter } = await import('../gateway/middlewares/rateLimiter.js');

@@ -1,11 +1,11 @@
 // Copy this into the consuming app. Zero dependencies, Node 18+.
-//   RAJA_API_KEY=rek_... RAJA_HMAC_SECRET=... node scripts/nasabah-client.js
+//   RAPIG_API_KEY=rek_... RAPIG_HMAC_SECRET=... node scripts/nasabah-client.js
 // Create the key in the dashboard (menu Akses, scope "transactions"). Keep both on a server, never in a browser.
 import { createHmac, createHash, randomBytes } from 'node:crypto';
 
-const BASE = process.env.RAJA_URL || 'http://127.0.0.1:8080';
+const BASE = process.env.RAPIG_URL || 'http://127.0.0.1:8080';
 
-export async function raja(method, path, body) {
+export async function rapig(method, path, body) {
   const raw = body === undefined ? '' : JSON.stringify(body);
   const timestamp = String(Date.now());
   const nonce = randomBytes(16).toString('base64url');
@@ -13,10 +13,10 @@ export async function raja(method, path, body) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
-      'x-api-key': process.env.RAJA_API_KEY,
+      'x-api-key': process.env.RAPIG_API_KEY,
       'x-timestamp': timestamp,
       'x-nonce': nonce,
-      'x-signature': createHmac('sha256', process.env.RAJA_HMAC_SECRET).update(canonical).digest('hex'),
+      'x-signature': createHmac('sha256', process.env.RAPIG_HMAC_SECRET).update(canonical).digest('hex'),
       ...(raw ? { 'content-type': 'application/json' } : {}),
     },
     body: raw || undefined,
@@ -27,6 +27,6 @@ export async function raja(method, path, body) {
 }
 
 if (process.argv[1]?.endsWith('nasabah-client.js')) {
-  console.log(await raja('GET', '/api/nasabah/cluster?group_by=kecamatan'));
-  console.log(await raja('GET', '/api/nasabah?transaksi=tidak&limit=5'));
+  console.log(await rapig('GET', '/api/nasabah/cluster?group_by=kecamatan'));
+  console.log(await rapig('GET', '/api/nasabah?transaksi=tidak&limit=5'));
 }
