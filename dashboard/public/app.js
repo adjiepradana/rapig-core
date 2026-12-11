@@ -576,8 +576,16 @@ async function loadTransactions() {
 
 let importFile = null; // the file that was previewed; commit sends exactly this one
 
+let apiPreview = null; // { previewId } of the last API pull; null while a file is the source
+
+function readMapping() {
+  const entries = $('#import-map').value.split('\n').map((line) => line.split('=')).filter((p) => p.length === 2 && p[0].trim() && p[1].trim());
+  return entries.length ? Object.fromEntries(entries.map(([from, to]) => [from.trim(), to.trim()])) : null;
+}
+
 async function sendImport(commit) {
-  const res = await fetch(`/api/import?${qs({ commit: commit ? 1 : 0, name: importFile.name })}`, {
+  const map = readMapping();
+  const res = await fetch(`/api/import?${qs({ commit: commit ? 1 : 0, name: importFile.name, map: map && JSON.stringify(map) })}`, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'x-requested-with': 'rapig-core-dashboard', 'content-type': 'application/octet-stream' },
@@ -596,6 +604,7 @@ const CATEGORY_LABEL = {
 
 function renderImport(r) {
   $('#import-result').hidden = false;
+  $('#import-columns').textContent = `Kolom di sumber: ${r.sourceColumns.join(', ')}`;
   const total = Object.values(r.clusters).reduce((s, c) => s + c.inserted + c.updated, 0);
   $('#import-summary').textContent = `${r.committed ? 'Selesai diimpor' : 'Pratinjau (belum disimpan)'}: ${r.format.toUpperCase()}, ${fmtNum(r.totalRows)} baris, `
     + `${fmtNum(total)} ${r.committed ? 'tersimpan' : 'siap diimpor'}, ${fmtNum(r.unclassified)} tidak terkategori.`
@@ -649,7 +658,27 @@ function bindExport() {
 function bindImport() {
   const form = $('#import-form');
   const commit = $('#import-commit');
-  const busy = (on) => [commit, ...form.elements].forEach((el) => (el.disabled = on));
+  const apiForm = $('#api-form');
+  const busy = (on) => [commit, $('#import-map'), ...form.elements, ...apiForm.elements].forEach((el) => (el.disabled = on));
+  const hide = () => { $('#import-result').hidden = true; };
+  const pull = async (isCommit) => {
+    busy(true);
+    try {
+      const f = apiForm.elements;
+      const body = isCommit ? apiPreview : {
+        url: f.url.value.trim(), path: f.path.value, pageParam: f.pageParam.value, mapping: readMapping(),
+        headers: f.headerName.value.trim() ? { [f.headerName.value.trim()]: f.headerValue.value } : {},
+      };
+      const r = await api('POST', '/api/import-api', body);
+      if (!isCommit) apiPreview = { previewId: r.previewId };
+      renderImport(r);
+      if (isCommit) toast('Data berhasil diimpor');
+    } catch (err) { fail(err); }
+    busy(false);
+  };
+  apiForm.addEventListener('submit', (e) => { e.preventDefault(); hide(); apiPreview = null; pull(false); });
+  apiForm.addEventListener('input', hide);
+  $('#import-map').addEventListener('input', hide);
   const run = async (isCommit) => {
     busy(true);
     try {
@@ -658,17 +687,18 @@ function bindImport() {
     } catch (err) { fail(err); }
     busy(false);
   };
-  form.elements.file.addEventListener('change', () => { $('#import-result').hidden = true; });
+  form.elements.file.addEventListener('change', hide);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     importFile = form.elements.file.files[0];
     if (!importFile) return;
     if (importFile.size > 100 * 1024 * 1024) { toast('Berkas melebihi 100 MB', true); return; }
-    $('#import-result').hidden = true;
+    hide();
+    apiPreview = null;
     run(false);
   });
   commit.addEventListener('click', () => {
-    if (confirm('Impor data ini? Transaksi emas bersifat append-only dan tidak bisa dihapus.')) run(true);
+    if (confirm('Impor data ini? Transaksi emas bersifat append-only dan tidak bisa dihapus.')) (apiPreview ? pull : run)(true);
   });
 }
 

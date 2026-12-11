@@ -239,7 +239,7 @@
 
       <!-- Import -->
       <section data-panel="import" hidden>
-        <header class="page-head"><h1>Import &amp; Export</h1><span class="muted">import: CSV, JSON, atau SQLite · maks. 100 MB / 2.000.000 baris · otomatis dikelompokkan ke klaster</span></header>
+        <header class="page-head"><h1>Import &amp; Export</h1><span class="muted">import: file atau API aplikasi lain · maks. 100 MB / 2.000.000 baris · otomatis dikelompokkan ke klaster</span></header>
         <div class="card">
           <h3>Export database</h3>
           <form id="export-form" class="filters">
@@ -251,15 +251,33 @@
           <p class="muted">Tanpa data sensitif, nomor telepon disamarkan sehingga berkas tidak bisa diimpor kembali. Centang untuk backup atau pindah database.</p>
         </div>
         <div class="card">
-          <h3>Import data</h3>
+          <h3>Import dari file</h3>
           <form id="import-form" class="filters">
-            <input type="file" name="file" accept=".csv,.tsv,.txt,.json,.db,.sqlite,.sqlite3" required>
+            <input type="file" name="file" accept=".csv,.tsv,.txt,.json,.ndjson,.jsonl,.xml,.xlsx,.sql,.db,.sqlite,.sqlite3,.gz" required>
             <button class="btn primary">Pratinjau</button>
           </form>
-          <p class="muted">Pratinjau tidak menyimpan apa pun. Data baru ditulis setelah tombol impor ditekan.</p>
+          <p class="muted">Format: CSV/TSV, Excel (.xlsx), JSON, NDJSON, XML, SQLite (.db), dump SQL (.sql), boleh dikompres .gz. Pratinjau tidak menyimpan apa pun; data baru ditulis setelah tombol impor ditekan.</p>
+        </div>
+        <div class="card">
+          <h3>Tarik dari API aplikasi lain</h3>
+          <form id="api-form" class="filters">
+            <input name="url" type="url" placeholder="https://aplikasi.contoh.com/api/customers" required>
+            <input name="headerName" placeholder="Nama header, mis. Authorization" autocomplete="off">
+            <input name="headerValue" type="password" placeholder="Isi header, mis. Bearer …" autocomplete="off">
+            <input name="path" placeholder="Lokasi data, mis. data.items (opsional)">
+            <input name="pageParam" placeholder="Parameter halaman, mis. page (opsional)">
+            <button class="btn primary">Tarik &amp; pratinjau</button>
+          </form>
+          <p class="muted">Hanya GET. Token tidak disimpan. Halaman berikutnya diikuti otomatis bila API memberi tautan <code>next</code>. Pratinjau berlaku 15 menit.</p>
+        </div>
+        <div class="card">
+          <label>Pemetaan kolom (opsional, berlaku untuk file dan API), satu per baris: <code>kolom_sumber = kolom_tujuan</code>
+            <textarea id="import-map" placeholder="nama_customer = nama&#10;nomor_ponsel = no_telepon&#10;wilayah_kota = kota&#10;kolom_tak_perlu = -"></textarea>
+          </label>
         </div>
         <div id="import-result" hidden>
           <p id="import-summary"></p>
+          <p id="import-columns" class="muted"></p>
           <div id="import-clusters" class="grid-3"></div>
           <div class="card" id="import-errors-card"><h3>Baris bermasalah (maks. 100, tidak diimpor)</h3><div class="table-wrap"><table id="import-errors"></table></div></div>
           <div class="actions"><button class="btn primary" id="import-commit" type="button">Impor sekarang</button></div>

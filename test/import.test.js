@@ -168,3 +168,86 @@ test('free customer columns are kept, encrypted, editable and round-trip through
   assert.deepEqual([file.extraColumns, file.ignoredColumns], [['warna'], []]);
   assert.ok(verifyAuditChain().valid);
 });
+
+test('every file format is read into the same rows', async () => {
+  const { parseUpload } = await import('../clusters/import/parsers.js');
+  const { gzipSync, deflateRawSync } = await import('node:zlib');
+  const read = (data) => parseUpload(Buffer.from(data));
+  const want = { nama: "Ana'1", no_telepon: '081355500001' };
+  const check = (data, format) => {
+    const out = read(data);
+    assert.equal(out.format, format);
+    assert.deepEqual(out.rows.map((r) => r.record), [want]);
+  };
+
+  check('{"nama":"Ana\'1","no_telepon":"081355500001"}\n', 'json');
+  check('[{"nama":"Ana\'1","no_telepon":"081355500001"}]', 'json');
+  check('<?xml version="1.0"?><root><data><row><nama>Ana&apos;1</nama><no_telepon>081355500001</no_telepon></row></data></root>', 'xml');
+  check("-- MySQL dump\nCREATE TABLE `n` (`nama` text, `no_telepon` text, PRIMARY KEY (`nama`));\nINSERT INTO `n` VALUES ('Ana\\'1','081355500001');", 'sql');
+  check("INSERT INTO public.n (nama, no_telepon) VALUES ('Ana''1', '081355500001');", 'sql');
+  check("CREATE TABLE n (nama text, no_telepon text);\nCOPY public.n (nama, no_telepon) FROM stdin;\nAna'1\t081355500001\n\\.\n", 'sql');
+  check(gzipSync("nama,no_telepon\nAna'1,081355500001\n"), 'csv');
+  assert.deepEqual(read('[{"pelanggan":{"nama":"B"}}]').rows[0].record, { pelanggan_nama: 'B' });
+
+  const zip = (files) => {
+    const locals = [];
+    const central = [];
+    let offset = 0;
+    for (const [name, content] of Object.entries(files)) {
+      const data = deflateRawSync(Buffer.from(content));
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(8, 8); local.writeUInt32LE(data.length, 18); local.writeUInt16LE(name.length, 26);
+      const entry = Buffer.alloc(46);
+      entry.writeUInt32LE(0x02014b50, 0); entry.writeUInt16LE(8, 10); entry.writeUInt32LE(data.length, 20); entry.writeUInt16LE(name.length, 28); entry.writeUInt32LE(offset, 42);
+      locals.push(local, Buffer.from(name), data);
+      central.push(entry, Buffer.from(name));
+      offset += 30 + name.length + data.length;
+    }
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(central.length / 2, 10); end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, ...central, end]);
+  };
+  const xlsx = zip({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/styles.xml': '<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>',
+    'xl/sharedStrings.xml': '<sst><si><t>nama</t></si><si><t>tanggal</t></si><si><r><t>An</t></r><r><t>a</t></r></si></sst>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="inlineStr"><is><t>hp</t></is></c></row>'
+      + '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" s="1"><v>46027</v></c><c r="C2"><v>81355500001</v></c></row></sheetData></worksheet>',
+  });
+  assert.deepEqual(read(xlsx).rows[0].record, { nama: 'Ana', tanggal: '2026-01-05', hp: '81355500001' });
+
+  const mapped = runImport(Buffer.from('cust,ponsel,wil,kec,sampah\nPeta,081355500002,Kota Peta,Satu,x\n'),
+    { actor, mapping: { cust: 'nama', ponsel: 'no_telepon', wil: 'kota', sampah: '-' } });
+  assert.deepEqual([mapped.clusters.transactions.inserted, mapped.extraColumns], [1, []]);
+});
+
+test('API pull follows pages and refuses local or foreign targets', async () => {
+  const http = await import('node:http');
+  const { pullApi } = await import('../dashboard/apiPull.js');
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (req.headers.authorization !== 'Bearer t') return res.writeHead(401).end();
+    const page = Number(url.searchParams.get('page') ?? 1);
+    if (url.pathname === '/away') return res.end(JSON.stringify({ data: [{ n: 1 }], next: 'http://example.com/x' }));
+    if (url.pathname === '/linked') return res.end(JSON.stringify({ data: [{ n: page }], next: page < 3 ? `/linked?page=${page + 1}` : null }));
+    return res.end(JSON.stringify({ result: { list: page < 3 ? [{ n: page }] : [] } }));
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: 'Bearer t' };
+  try {
+    await assert.rejects(pullApi({ url: `${base}/linked`, headers }), /lokal/);
+    await assert.rejects(pullApi({ url: `http://localhost:${server.address().port}/linked`, headers }), /lokal/);
+    await assert.rejects(pullApi({ url: 'http://8.8.8.8/' }), /https/);
+    process.env.RAPIG_PULL_ALLOW_LOCAL = '1';
+    const rows = async (options) => JSON.parse((await pullApi({ headers, ...options })).buffer);
+    assert.deepEqual(await rows({ url: `${base}/linked` }), [{ n: 1 }, { n: 2 }, { n: 3 }]);
+    assert.deepEqual(await rows({ url: `${base}/paged`, path: 'result.list', pageParam: 'page' }), [{ n: 1 }, { n: 2 }]);
+    await assert.rejects(pullApi({ url: `${base}/away`, headers }), /server lain/);
+    await assert.rejects(pullApi({ url: `${base}/linked` }), /401/);
+  } finally {
+    delete process.env.RAPIG_PULL_ALLOW_LOCAL;
+    server.close();
+  }
+});

@@ -128,7 +128,12 @@ Klaster data engine juga menyediakan `GET /internal/analytics/summary`, yang han
 
 ## Import & export database
 
-Dashboard → menu **Data**. Terima CSV/TSV, JSON (array baris atau objek berisi beberapa array), dan SQLite; maks. 100 MB / 2.000.000 baris. Excel belum didukung (simpan sebagai CSV).
+Dashboard → menu **Data**. Terima CSV/TSV, Excel `.xlsx`, JSON (array baris atau objek berisi beberapa array), NDJSON, XML, SQLite, dump SQL, dan semuanya boleh dikompres `.gz`; maks. 100 MB / 2.000.000 baris. Excel lama `.xls`, `.ods`, dan dump biner PostgreSQL belum didukung.
+
+- Format dikenali dari isinya, bukan dari nama berkas. Objek bersarang menjadi kolom berawalan (`pelanggan.nama` → `pelanggan_nama`).
+- Excel: semua sheet dibaca; baris terisi pertama tiap sheet adalah judul kolom.
+- Dump SQL hanya **dibaca**, tidak pernah dijalankan: baris diambil dari `INSERT ... VALUES` dan `COPY ... FROM stdin`.
+- **Pemetaan kolom** (menu Data) mengganti nama kolom sumber, mis. `nomor_ponsel = no_telepon`; `= -` membuang kolom. Nasabah wajib punya `no_telepon`, `kota`, dan `kecamatan`.
 
 Berkas besar butuh waktu dan memori: 100 MB (±1 juta baris) memakan 2–4 menit **per langkah** (pratinjau, lalu impor) dan RAM sekitar 2 GB. **Selama itu data engine tidak melayani request lain**, jadi impor di luar jam operasional. Bila dashboard menyerah setelah 5 menit, impor tetap berjalan di belakang; cek datanya dulu sebelum mengulang (mengulang aman, data yang sudah ada dilewati).
 
@@ -136,6 +141,14 @@ Berkas besar butuh waktu dan memori: 100 MB (±1 juta baris) memakan 2–4 menit
 - **Pratinjau** menjalankan impor lalu membatalkannya (rollback), jadi tidak ada yang tersimpan sampai tombol impor ditekan.
 - Validasi, enkripsi, dan audit trail sama dengan input manual. NIP, nomor telepon, dan transaksi yang sudah ada dilewati (tidak ditimpa).
 - Transaksi jual/beli wajib punya tanggal dan nomor telepon pada baris yang sama (tidak ada penggabungan antar-tabel).
+
+### Tarik dari API aplikasi lain
+
+Dashboard → menu **Data** → *Tarik dari API*. Isi URL, header autentikasi (bila ada), lalu pratinjau dan impor. Data yang diimpor sama persis dengan yang dipratinjau (disimpan di memori maks. 15 menit).
+
+- Hanya `GET`. Respons boleh JSON atau format berkas di atas. Daftar data JSON dicari otomatis (`data`, `items`, `results`, ...) atau tentukan lewat *Lokasi data*.
+- Banyak halaman: tautan `next` (header `Link` atau field `next`) diikuti otomatis, atau isi *Parameter halaman* (mis. `page`). Pagination berbasis kursor/token belum didukung. Maks. 1000 halaman, 100 MB, 150 detik.
+- Keamanan: API di internet wajib `https://`; `http://` hanya untuk jaringan lokal. Alamat `localhost`/link-local ditolak (set `RAPIG_PULL_ALLOW_LOCAL=1` bila aplikasinya satu server). Redirect tidak diikuti dan halaman berikutnya harus di server yang sama. Token tidak disimpan maupun dicatat di log.
 
 **Export:** nasabah, transaksi, frontoffice, backoffice (CSV atau JSON), atau semua sekaligus (JSON). Dengan *Sertakan data sensitif*, berkas bisa diimpor kembali (backup / pindah database); tanpa itu nomor telepon disamarkan. Setiap export tercatat di log. Berkas hasil export **tidak terenkripsi**. Untuk impor ulang tetap berlaku batas 100 MB / 2.000.000 baris per berkas. Akun pengguna, API key, dan audit trail tidak ikut diexport.
 

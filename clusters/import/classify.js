@@ -5,17 +5,17 @@ import { DIVISI } from '../handlers/backofficeRepo.js';
 const COLUMNS = {
   klaster: ['klaster', 'cluster'],
   nip: ['nip', 'id_karyawan', 'kode_karyawan'],
-  nama: ['nama', 'nama_lengkap', 'nama_user', 'nama_nasabah', 'nama_karyawan', 'name', 'pelanggan', 'nama_pelanggan'],
+  nama: ['nama', 'nama_lengkap', 'nama_user', 'nama_nasabah', 'nama_karyawan', 'name', 'pelanggan', 'nama_pelanggan', 'full_name'],
   jenis_pekerjaan: ['jenis_pekerjaan'],
   divisi: ['divisi', 'departemen', 'department'],
   jabatan: ['jabatan', 'posisi', 'pekerjaan', 'bagian'],
-  cabang_toko: ['cabang_toko', 'cabang', 'toko', 'outlet'],
+  cabang_toko: ['cabang_toko', 'cabang', 'toko', 'outlet', 'branch'],
   provinsi: ['provinsi', 'propinsi', 'province'],
-  kota: ['kota', 'kabupaten', 'kota_kabupaten', 'kabupaten_kota', 'kota_kab', 'kab_kota'],
+  kota: ['kota', 'kabupaten', 'kota_kabupaten', 'kabupaten_kota', 'kota_kab', 'kab_kota', 'city'],
   asal: ['asal_kota_kabupaten', 'asal_kota', 'asal_daerah', 'asal'],
-  kecamatan: ['kecamatan', 'kec'],
+  kecamatan: ['kecamatan', 'kec', 'district'],
   status_aktif: ['status_aktif', 'aktif', 'status'],
-  no_telepon: ['no_telepon', 'telepon', 'no_telp', 'no_hp', 'nomor_hp', 'no_handphone', 'no_wa', 'whatsapp', 'hp', 'phone'],
+  no_telepon: ['no_telepon', 'telepon', 'no_telp', 'no_hp', 'nomor_hp', 'no_handphone', 'no_wa', 'whatsapp', 'hp', 'phone', 'phone_number', 'mobile'],
   jenis_aktivitas: ['jenis_aktivitas', 'aktivitas', 'jenis_transaksi', 'tipe_transaksi'],
   gramasi: ['gramasi', 'gram', 'berat', 'berat_gram'],
   nominal: ['nominal', 'total', 'total_harga', 'harga_total'],
@@ -25,7 +25,7 @@ const COLUMNS = {
   transaksi: ['transaksi', 'status_transaksi', 'pernah_transaksi', 'sudah_transaksi', 'data_transaksi'],
   tanggal_daftar: ['tanggal_daftar', 'tanggal_registrasi'],
   nik: ['nik'],
-  alamat: ['alamat'],
+  alamat: ['alamat', 'address'],
   no_rekening: ['no_rekening', 'rekening', 'nomor_rekening'],
   npwp: ['npwp'],
   gaji: ['gaji'],
@@ -33,7 +33,7 @@ const COLUMNS = {
 const LOOKUP = new Map(Object.entries(COLUMNS).flatMap(([field, names]) => names.map((n) => [n, field])));
 const SENSITIVE = ['nik', 'alamat', 'no_rekening', 'npwp', 'gaji', 'no_telepon'];
 
-const key = (s) => String(s).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+export const key = (s) => String(s).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 export const fieldForColumn = (column) => LOOKUP.get(key(column)) ?? null;
 
 // Fields a customer row already has a place for. Every other column is kept as a free "data_tambahan" column.

@@ -4,7 +4,7 @@
 //  - SSE stream /api/events: live telemetry from the Gateway (relayed by the master via IPC)
 // Binds to 127.0.0.1 by default; expose it only behind a VPN / reverse proxy.
 import http from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,7 @@ import {
   createApiKey, listApiKeys, revokeApiKey, createUser, listUsers, setUserDisabled, setPassword, adminAudit,
 } from '../shared/controlStore.js';
 import { toCsv } from '../shared/csv.js';
+import { pullApi, PullError } from './apiPull.js';
 import { sessionAlive, revokeSession } from '../shared/sessions.js';
 import { SlidingWindowLimiter } from '../gateway/middlewares/rateLimiter.js';
 
@@ -156,6 +157,22 @@ const clientIp = (req) => (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '
 const cookie = (value, maxAge) =>
   `${SESSION_COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${process.env.DASHBOARD_SECURE_COOKIE === '1' ? '; Secure' : ''}`;
 
+/* ------------------------------------------------------------------ import */
+
+const previews = new Map(); // username -> data fetched from an external API, waiting to be committed
+
+async function importBuffer(req, user, buffer, { commit, mapping, source }) {
+  const params = new URLSearchParams({ commit: commit ? 1 : 0, ...(mapping ? { map: mapping } : {}) });
+  const out = await clusterFetch('POST', `/internal/import?${params}`, { raw: buffer, actor: user.sub, timeoutMs: 300_000 }); // 100 MB takes minutes
+  if (commit) {
+    const counts = Object.fromEntries(Object.entries(out.clusters).map(([k, v]) => [k, { inserted: v.inserted, updated: v.updated, skipped: v.skipped, failed: v.failed }]));
+    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_IMPORT', detail: {
+      file: source, sha256: createHash('sha256').update(buffer).digest('hex'), rows: out.totalRows, unclassified: out.unclassified, counts,
+    } });
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------ routes */
 
 async function api(req, res, path, query, user) {
@@ -287,19 +304,35 @@ async function api(req, res, path, query, user) {
     return res.end(body);
   }
 
-  // Bulk upload of a raw CSV / JSON / SQLite file; ?commit=1 writes, otherwise preview only.
+  // Bulk upload of a data file (see parsers.js for the formats); ?commit=1 writes, otherwise preview only.
   if (a === 'import' && !b && M === 'POST') {
     const buffer = await readRaw(req, MAX_IMPORT_BYTES);
-    const commit = query.get('commit') === '1';
-    const out = await clusterFetch('POST', `/internal/import?commit=${commit ? 1 : 0}`, { raw: buffer, actor: user.sub, timeoutMs: 300_000 }); // 100 MB takes minutes
-    if (commit) {
-      const counts = Object.fromEntries(Object.entries(out.clusters).map(([k, v]) => [k, { inserted: v.inserted, updated: v.updated, skipped: v.skipped, failed: v.failed }]));
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_IMPORT', detail: {
-        file: String(query.get('name') ?? '').slice(0, 200), sha256: createHash('sha256').update(buffer).digest('hex'),
-        rows: out.totalRows, unclassified: out.unclassified, counts,
-      } });
+    return sendJson(res, 200, await importBuffer(req, user, buffer, {
+      commit: query.get('commit') === '1', mapping: query.get('map'), source: String(query.get('name') ?? '').slice(0, 200),
+    }));
+  }
+
+  // Pull from an external API. The preview keeps what it fetched, so commit imports exactly that.
+  if (a === 'import-api' && !b && M === 'POST') {
+    const { url, headers, path, pageParam, mapping, previewId } = await readJson(req, 64 * 1024);
+    const map = mapping ? JSON.stringify(mapping) : null;
+    if (previewId) {
+      const kept = previews.get(user.sub);
+      if (!kept || kept.id !== previewId) throw new ApiError(410, 'pratinjau kedaluwarsa, tarik ulang');
+      previews.delete(user.sub);
+      clearTimeout(kept.timer);
+      return sendJson(res, 200, await importBuffer(req, user, kept.buffer, { commit: true, mapping: kept.map, source: kept.source }));
     }
-    return sendJson(res, 200, out);
+    let pulled;
+    try { pulled = await pullApi({ url, headers, path: String(path ?? '').trim(), pageParam: String(pageParam ?? '').trim() }); }
+    catch (err) { throw err instanceof PullError ? new ApiError(422, err.message) : err; }
+    const out = await importBuffer(req, user, pulled.buffer, { commit: false, mapping: map, source: pulled.source });
+    clearTimeout(previews.get(user.sub)?.timer);
+    const id = randomUUID();
+    const timer = setTimeout(() => previews.delete(user.sub), 15 * 60_000).unref();
+    previews.set(user.sub, { id, timer, buffer: pulled.buffer, map, source: pulled.source });
+    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_PULL', detail: { source: pulled.source, pages: pulled.pages, rows: out.totalRows } });
+    return sendJson(res, 200, { ...out, previewId: id, pages: pulled.pages });
   }
 
   // Data browser: /api/data/{cluster}/... -> cluster service (as admin, audited by the cluster)

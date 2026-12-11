@@ -1,8 +1,13 @@
-// Raw data file -> [{ source, line, record }]. Supports CSV/TSV, JSON and SQLite.
+// Raw data file -> [{ source, line, record }]. Supports CSV/TSV, JSON, NDJSON, XML, Excel (.xlsx),
+// SQLite, SQL dumps, and any of those gzipped. Nested objects become prefixed columns (a.b -> a_b).
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { xmlRows } from './xml.js';
+import { xlsxRows } from './xlsx.js';
+import { sqlRows } from './sql.js';
 import { HttpError } from '../handlers/common.js';
 import { unescapeCell } from '../../shared/csv.js';
 import { MAX_IMPORT_ROWS } from '../../shared/limits.js';
@@ -13,7 +18,17 @@ const bad = (message) => new HttpError(422, 'IMPORT_UNREADABLE', message);
 
 function push(rows, source, line, record) {
   if (rows.length >= MAX_IMPORT_ROWS) throw new HttpError(413, 'IMPORT_TOO_MANY_ROWS', `maksimal ${MAX_IMPORT_ROWS} baris per berkas`);
-  rows.push({ source, line, record });
+  rows.push({ source, line, record: flatten(record) });
+}
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Uint8Array);
+
+function flatten(record, prefix = '', depth = 0, out = {}) {
+  for (const [k, v] of Object.entries(record)) {
+    if (isObject(v) && k !== 'data_tambahan' && depth < 3) flatten(v, `${prefix}${k}_`, depth + 1, out);
+    else out[prefix + k] = v;
+  }
+  return out;
 }
 
 /** RFC 4180 parser; the delimiter is whichever candidate is most frequent in the header line. */
@@ -53,9 +68,13 @@ function fromCsv(text) {
 
 function fromJson(text) {
   let doc;
-  try { doc = JSON.parse(text); } catch { throw bad('JSON tidak valid'); }
+  try { doc = JSON.parse(text); } catch {
+    // JSON Lines: one object per line.
+    try { doc = text.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)); } catch { throw bad('JSON tidak valid'); }
+  }
   // Either an array of rows, or an object of named arrays ("tables").
-  const tables = Array.isArray(doc) ? [['json', doc]] : Object.entries(doc ?? {}).filter(([, v]) => Array.isArray(v));
+  let tables = Array.isArray(doc) ? [['json', doc]] : Object.entries(doc ?? {}).filter(([, v]) => Array.isArray(v));
+  if (!tables.length && isObject(doc) && Object.keys(doc).length) tables = [['json', [doc]]]; // a single record
   const rows = [];
   for (const [name, list] of tables) {
     list.forEach((record, i) => {
@@ -92,12 +111,45 @@ function fromSqlite(buffer) {
   }
 }
 
+/** Runs a reader and reports its failures as "unreadable file". */
+function collect(label, read) {
+  const rows = [];
+  try { read(rows); } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw bad(`${label} tidak bisa dibaca: ${err.message}`);
+  }
+  if (!rows.length) throw bad(`${label}: tidak ada baris data`);
+  return rows;
+}
+
+const MAX_UNZIPPED = 400 * 1024 * 1024;
+
 /** Format is detected from the content, not from the file name. */
-export function parseUpload(buffer) {
+export function parseUpload(buffer, { unzipped = false } = {}) {
   if (!buffer.length) throw bad('berkas kosong');
-  if (buffer.subarray(0, 16).toString('latin1') === SQLITE_MAGIC) return { format: 'sqlite', rows: fromSqlite(buffer) };
-  if (buffer.subarray(0, 2).toString('latin1') === 'PK') throw bad('Excel/ZIP belum didukung — simpan sebagai CSV lalu unggah');
-  if (buffer.includes(0)) throw bad('berkas biner tidak dikenal (gunakan CSV, JSON, atau SQLite)');
-  const text = buffer.toString('utf8').replace(/^﻿/, '');
-  return /^\s*[[{]/.test(text) ? { format: 'json', rows: fromJson(text) } : { format: 'csv', rows: fromCsv(text) };
+  const magic = buffer.subarray(0, 16).toString('latin1');
+  if (magic === SQLITE_MAGIC) return { format: 'sqlite', rows: fromSqlite(buffer) };
+  if (magic.startsWith('\x1f\x8b') && !unzipped) {
+    let data;
+    try { data = gunzipSync(buffer, { maxOutputLength: MAX_UNZIPPED }); } catch { throw bad('gzip rusak atau isinya terlalu besar'); }
+    return parseUpload(data, { unzipped: true });
+  }
+  if (magic.startsWith('PK')) {
+    return { format: 'xlsx', rows: collect('Excel', (rows) => xlsxRows(buffer, (sheet, line, record) => push(rows, sheet, line, record))) };
+  }
+  if (magic.startsWith('\xd0\xcf\x11\xe0')) throw bad('Excel lama (.xls) belum didukung — simpan sebagai .xlsx atau CSV');
+  if (magic.startsWith('PGDMP')) throw bad('dump PostgreSQL format biner belum didukung — gunakan pg_dump --format=plain');
+  if (buffer.includes(0)) throw bad('berkas biner tidak dikenal (gunakan CSV, JSON, XML, XLSX, SQL, atau SQLite)');
+  const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
+  if (/^\s*[[{]/.test(text)) return { format: 'json', rows: fromJson(text) };
+  if (/^\s*<(!doctype html|html)/i.test(text)) throw bad('isinya halaman HTML, bukan data');
+  if (/^\s*</.test(text)) {
+    return { format: 'xml', rows: collect('XML', (rows) => xmlRows(text).forEach(({ source, record }, i) => push(rows, source, i + 1, record))) };
+  }
+  if (/^\s*(--|\/\*|#|(CREATE|INSERT|REPLACE|SET|BEGIN|PRAGMA|DROP|LOCK|USE|COPY|START|SELECT)\b)/i.test(text)
+      && /^\s*(INSERT\s|REPLACE\s+INTO|COPY\s|CREATE\s+TABLE)/im.test(text)) {
+    let line = 0;
+    return { format: 'sql', rows: collect('SQL', (rows) => sqlRows(text, (table, record) => push(rows, table, ++line, record))) };
+  }
+  return { format: 'csv', rows: fromCsv(text) };
 }

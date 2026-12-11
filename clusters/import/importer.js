@@ -7,7 +7,7 @@ import * as frontoffice from '../handlers/frontofficeRepo.js';
 import * as backoffice from '../handlers/backofficeRepo.js';
 import * as transactions from '../handlers/transactionRepo.js';
 import { parseUpload } from './parsers.js';
-import { classify, fieldForColumn, extraColumnName } from './classify.js';
+import { classify, fieldForColumn, extraColumnName, key } from './classify.js';
 
 const CLUSTERS = ['frontoffice', 'backoffice', 'transactions'];
 const REPOS = { frontoffice, backoffice };
@@ -56,14 +56,33 @@ function importRow(item, ctx) {
   }
 }
 
-export function runImport(buffer, { commit = false, actor, requestId = null }) {
+/** { "source column": "target column" } — an empty target drops the column. Mapped columns win over others. */
+function applyMapping(rows, mapping) {
+  const targets = new Map(Object.entries(mapping ?? {}).map(([from, to]) => [key(from), String(to).trim()]));
+  if (!targets.size) return;
+  for (const row of rows) {
+    const mapped = [];
+    const rest = [];
+    for (const [column, value] of Object.entries(row.record)) {
+      const to = targets.get(key(column));
+      if (to === undefined) rest.push([column, value]);
+      else if (to && to !== '-') mapped.push([to, value]);
+    }
+    row.record = Object.fromEntries([...mapped, ...rest.filter(([c]) => !mapped.some(([m]) => key(m) === key(c)))]);
+  }
+}
+
+export function runImport(buffer, { commit = false, actor, requestId = null, mapping = null }) {
   const { format, rows } = parseUpload(buffer);
+  const sourceColumns = new Set();
+  for (const { record } of rows) for (const c of Object.keys(record)) sourceColumns.add(c);
+  applyMapping(rows, mapping);
   const columns = new Set();
   for (const { record } of rows) for (const c of Object.keys(record)) columns.add(c);
 
   const kept = new Set(); // unknown columns that were stored as customer data_tambahan
   const result = {
-    committed: commit, format, totalRows: rows.length,
+    committed: commit, format, totalRows: rows.length, sourceColumns: [...sourceColumns].slice(0, 200),
     ignoredColumns: [], extraColumns: [],
     clusters: Object.fromEntries(CLUSTERS.map((c) => [c, { inserted: 0, updated: 0, skipped: 0, failed: 0, categories: {} }])),
     unclassified: 0, errors: [],

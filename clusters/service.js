@@ -116,7 +116,10 @@ const server = http.createServer(async (req, res) => {
       }
       if (rest.join('/') === 'import' && req.method === 'POST') {
         const buffer = await readRaw(req, MAX_IMPORT_BYTES);
+        let mapping = null;
+        try { mapping = JSON.parse(url.searchParams.get('map') || 'null'); } catch { throw new HttpError(400, 'INVALID_MAPPING', 'map must be JSON'); }
         return send(res, 200, runImport(buffer, {
+          mapping,
           commit: url.searchParams.get('commit') === '1',
           actor: actorFrom(req),
           requestId: req.headers['x-request-id'] || `import-${Date.now()}`,
