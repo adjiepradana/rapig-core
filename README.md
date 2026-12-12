@@ -106,6 +106,7 @@ Env lain: `GATEWAY_PORT`, `GATEWAY_HOST` (default lokal saja; terbuka ke jaringa
 ## Deployment di belakang proxy
 
 - `RAPIG_TRUST_PROXY=1` — percaya entri **terakhir** `X-Forwarded-For` (yang ditambahkan proxy/ingress Anda) sebagai IP klien, untuk whitelist dan rate limit. Jangan aktifkan jika gateway bisa dijangkau langsung tanpa proxy. Env ini menimpa `global.trustProxy` di policies.
+- `RAPIG_HSTS=1` — selalu kirim `Strict-Transport-Security` (dipakai bila ingress TLS tidak meneruskan `X-Forwarded-Proto`).
 - `RAPIG_CONFIG_DIR=/data/config` — `policies.json` disalin sekali dari image ke volume, sehingga perubahan dari dashboard tidak hilang saat pod restart. Default baru dari image tidak otomatis menimpa file di volume.
 
 ## Autentikasi

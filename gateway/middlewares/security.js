@@ -39,6 +39,8 @@ export function proxyTrusted(policyFlag) {
 /** True when the client reached us over HTTPS: our own TLS, or a trusted proxy that says so. */
 export function secureTransport(req, policyFlag = false) {
   if (req.socket.encrypted) return true;
+  // The public site is HTTPS-only; browsers ignore HSTS received over plain http, so forcing it is harmless.
+  if (/^(1|true|yes)$/i.test(process.env.RAPIG_HSTS ?? '')) return true;
   return proxyTrusted(policyFlag) && String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1).trim() === 'https';
 }
 

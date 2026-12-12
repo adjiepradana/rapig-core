@@ -13,5 +13,6 @@ ENV RAPIG_DATA_DIR=/data
 # Policy edits from the dashboard live on the volume; trust X-Forwarded-For only from our ingress proxy.
 ENV RAPIG_CONFIG_DIR=/data/config
 ENV RAPIG_TRUST_PROXY=1
+ENV RAPIG_HSTS=1
 EXPOSE 3000 8080
 CMD ["node", "--disable-warning=ExperimentalWarning", "main.js"]
