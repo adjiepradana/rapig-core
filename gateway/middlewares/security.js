@@ -33,7 +33,8 @@ export function normalizeIp(ip) {
 export function clientIp(req, trustProxy) {
   if (trustProxy) {
     const xff = req.headers['x-forwarded-for'];
-    if (typeof xff === 'string' && xff) return normalizeIp(xff.split(',')[0].trim());
+    // The LAST entry is the one our own proxy appended; earlier entries are client-supplied and spoofable.
+    if (typeof xff === 'string' && xff) return normalizeIp(xff.split(',').at(-1).trim());
   }
   return normalizeIp(req.socket.remoteAddress);
 }
@@ -131,10 +132,10 @@ export function consumeNonce(identityId, req, maxSkewMs) {
 /* ---------------------------------------------------------------- authentication */
 
 /**
- * Returns the identity: { type, id, role, scopes, cabang, keyRowId? }.
- * API keys MUST carry a valid HMAC signature over method/path/timestamp/nonce/body.
+ * Stage 1 (before the body is read): validates the credential itself so anonymous clients cannot make us
+ * buffer large uploads. API keys are looked up here; their HMAC is checked in stage 2 once the body exists.
  */
-export function authenticate(req, body) {
+export function identify(req) {
   const auth = req.headers.authorization;
   if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
     let p;
@@ -147,14 +148,27 @@ export function authenticate(req, body) {
   if (typeof apiKey === 'string' && apiKey) {
     const row = lookupApiKey(apiKey);
     if (!row) throw new GatewayError(401, 'INVALID_API_KEY', 'invalid or revoked API key');
-    verifyHmac(row, req, body);
     return {
       type: 'apikey', id: `key:${row.key_id}`, role: 'branch_app', scopes: JSON.parse(row.scopes),
-      cabang: row.cabang_toko, keyRowId: row.id,
+      cabang: row.cabang_toko, keyRowId: row.id, _row: row,
     };
   }
   throw new GatewayError(401, 'UNAUTHENTICATED', 'provide Authorization: Bearer <jwt> or X-API-Key + HMAC signature',
     { 'www-authenticate': 'Bearer realm="rapig-core"' });
+}
+
+/** Stage 2 (after the body is read): API keys MUST carry a valid HMAC over method/path/timestamp/nonce/body. */
+export function verifySignature(identity, req, body) {
+  if (identity.type !== 'apikey') return;
+  verifyHmac(identity._row, req, body);
+}
+
+/** Convenience: both stages. */
+export function authenticate(req, body) {
+  const identity = identify(req);
+  verifySignature(identity, req, body);
+  delete identity._row;
+  return identity;
 }
 
 /** Cluster RBAC: method allowed for the cluster AND identity scoped to it. */

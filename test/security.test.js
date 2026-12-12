@@ -14,7 +14,7 @@ const tx = await import('../clusters/handlers/transactionRepo.js');
 const nasabah = await import('../clusters/handlers/nasabahRepo.js');
 const { createUser, setUserDisabled, setPassword } = await import('../shared/controlStore.js');
 const { sessionAlive, revokeSession } = await import('../shared/sessions.js');
-const { issueToken, authenticate } = await import('../gateway/middlewares/security.js');
+const { issueToken, authenticate, identify, clientIp } = await import('../gateway/middlewares/security.js');
 const { closeAll } = await import('../clusters/dbManager.js');
 after(() => { closeAll(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -93,4 +93,17 @@ test('rollup totals always equal a recount of the ledger', async () => {
   check();
   assert.equal(call(tx, admin, 'GET', 'records', undefined, 'provinsi=Bali&jenis_aktivitas=jual_emas').total, 1);
   assert.equal(call(tx, key('B'), 'GET', 'records').total, call(tx, key('B'), 'GET', 'records', undefined, 'from=2000-01-01').total);
+});
+
+test('X-Forwarded-For: only the proxy-appended (last) entry is trusted', () => {
+  const req = { headers: { 'x-forwarded-for': '6.6.6.6, 10.0.0.9' }, socket: { remoteAddress: '10.0.0.1' } };
+  assert.equal(clientIp(req, true), '10.0.0.9', 'a client-supplied first entry must not win');
+  assert.equal(clientIp(req, false), '10.0.0.1', 'header ignored when no proxy is trusted');
+});
+
+test('credentials are rejected before any body is read', () => {
+  const none = { headers: {}, method: 'POST', url: '/x' };
+  assert.throws(() => identify(none), { code: 'UNAUTHENTICATED' });
+  assert.throws(() => identify({ ...none, headers: { 'x-api-key': 'rek_abcdefgh_' + 'x'.repeat(30) } }), { code: 'INVALID_API_KEY' });
+  assert.throws(() => identify({ ...none, headers: { authorization: 'Bearer garbage' } }), { status: 401 });
 });

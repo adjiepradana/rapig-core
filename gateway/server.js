@@ -16,7 +16,7 @@ import { POLICIES_PATH, getSecrets } from '../shared/secrets.js';
 import { getDb } from '../clusters/dbManager.js';
 import { Telemetry } from './telemetry.js';
 import {
-  GatewayError, clientIp, ipAllowed, authenticate, authorizeCluster, consumeNonce, issueToken, touchApiKey,
+  GatewayError, clientIp, ipAllowed, identify, verifySignature, authorizeCluster, consumeNonce, issueToken, touchApiKey,
 } from './middlewares/security.js';
 import { SlidingWindowLimiter } from './middlewares/rateLimiter.js';
 import { checkOperatingHours, upstreamDeadline } from './middlewares/timeControl.js';
@@ -214,6 +214,7 @@ async function handle(req, res) {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('cache-control', 'no-store');
   res.setHeader('x-frame-options', 'DENY');
+  if (HAS_TLS) res.setHeader('strict-transport-security', 'max-age=31536000');
   telemetry.requestStarted();
 
   res.once('close', () => {
@@ -247,6 +248,10 @@ async function handle(req, res) {
       ctx.bytesIn = raw.length;
       let creds;
       try { creds = JSON.parse(raw.toString('utf8') || '{}'); } catch { throw new GatewayError(400, 'INVALID_JSON', 'body must be JSON'); }
+      // Also throttle per username so a distributed attack on one account is slowed down.
+      if (typeof creds.username === 'string') {
+        rateLimit(authLimiter, `authuser:${creds.username.slice(0, 64).toLowerCase()}`, { windowMs: 60_000, max: 20 }, res, 'authuser');
+      }
       const out = await issueToken(creds.username, creds.password, { ttlSec: 3600 });
       ctx.identity = { id: `user:${creds.username}`, type: 'password' };
       return sendJson(res, 200, out);
@@ -283,7 +288,12 @@ async function handle(req, res) {
     // 3. coarse per-IP limit before doing any expensive work
     rateLimit(ipLimiter, `ip:${ctx.ip}`, g.rateLimit, res, 'ip');
 
-    // 4. ingress limit (413) — body is buffered because the HMAC covers it
+    // 4. credential check + RBAC BEFORE buffering the body, so anonymous clients cannot make us hold large uploads
+    const identity = identify(req);
+    ctx.identity = identity;
+    authorizeCluster(identity, cluster, policy);
+
+    // 5. ingress limit (413) — body is buffered because the HMAC covers it
     let body;
     try {
       body = await readBodyLimited(req, { maxBytes: policy.maxUploadBytes, bytesPerSec: policy.ingressBytesPerSec });
@@ -296,17 +306,16 @@ async function handle(req, res) {
     }
     ctx.bytesIn = body.length;
 
-    // 5. authentication, RBAC, anti-replay
-    const identity = authenticate(req, body);
-    ctx.identity = identity;
-    authorizeCluster(identity, cluster, policy);
+    // 6. HMAC over the body, then anti-replay (nonce is only burned by a valid signature)
+    verifySignature(identity, req, body);
+    delete identity._row;
     if (identity.type === 'apikey' || policy.requireNonce) consumeNonce(identity.id, req, g.maxClockSkewMs);
     if (identity.keyRowId) touchApiKey(identity.keyRowId);
 
-    // 6. per identity + cluster limit
+    // 7. per identity + cluster limit
     rateLimit(identityLimiter, `${identity.id}:${cluster}`, policy.rateLimit, res, 'cluster');
 
-    // 7. forward
+    // 8. forward
     await proxy(req, res, ctx, cluster, subPath, search, body, identity, policy);
   } catch (err) {
     if (err instanceof GatewayError) return sendError(res, ctx, err);
