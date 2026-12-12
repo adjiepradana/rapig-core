@@ -30,6 +30,12 @@ export function normalizeIp(ip) {
   return ip.startsWith('::ffff:') && isIP(ip.slice(7)) === 4 ? ip.slice(7) : ip;
 }
 
+/** RAPIG_TRUST_PROXY (1/0) overrides policies.global.trustProxy so a deployment decides, not an editable file. */
+export function proxyTrusted(policyFlag) {
+  const v = process.env.RAPIG_TRUST_PROXY;
+  return v === undefined || v === '' ? Boolean(policyFlag) : /^(1|true|yes)$/i.test(v);
+}
+
 export function clientIp(req, trustProxy) {
   if (trustProxy) {
     const xff = req.headers['x-forwarded-for'];

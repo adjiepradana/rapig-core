@@ -103,6 +103,11 @@ Env lain: `GATEWAY_PORT`, `GATEWAY_HOST` (default lokal saja; terbuka ke jaringa
 
 **Statistik tetap cepat saat data membesar:** angka ringkasan disimpan di tabel `rollup_users` dan `rollup_ledger` (`clusters/rollups.js`) yang diperbarui otomatis oleh trigger SQLite, jadi dashboard tidak menghitung ulang seluruh ledger. Pada database lama, tabel dan index dibuat sekali saat start pertama (±2 detik per 1 juta transaksi).
 
+## Deployment di belakang proxy
+
+- `RAPIG_TRUST_PROXY=1` — percaya entri **terakhir** `X-Forwarded-For` (yang ditambahkan proxy/ingress Anda) sebagai IP klien, untuk whitelist dan rate limit. Jangan aktifkan jika gateway bisa dijangkau langsung tanpa proxy. Env ini menimpa `global.trustProxy` di policies.
+- `RAPIG_CONFIG_DIR=/data/config` — `policies.json` disalin sekali dari image ke volume, sehingga perubahan dari dashboard tidak hilang saat pod restart. Default baru dari image tidak otomatis menimpa file di volume.
+
 ## Autentikasi
 
 **Aplikasi cabang: API key + HMAC.** Setiap request wajib membawa header:

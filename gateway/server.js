@@ -16,7 +16,7 @@ import { POLICIES_PATH, getSecrets } from '../shared/secrets.js';
 import { getDb } from '../clusters/dbManager.js';
 import { Telemetry } from './telemetry.js';
 import {
-  GatewayError, clientIp, ipAllowed, identify, verifySignature, authorizeCluster, consumeNonce, issueToken, touchApiKey,
+  GatewayError, clientIp, proxyTrusted, ipAllowed, identify, verifySignature, authorizeCluster, consumeNonce, issueToken, touchApiKey,
 } from './middlewares/security.js';
 import { SlidingWindowLimiter } from './middlewares/rateLimiter.js';
 import { checkOperatingHours, upstreamDeadline } from './middlewares/timeControl.js';
@@ -207,7 +207,7 @@ function proxy(req, res, ctx, cluster, subPath, search, body, identity, policy) 
 async function handle(req, res) {
   const t0 = performance.now();
   const ctx = {
-    requestId: randomUUID(), ip: clientIp(req, policies.global.trustProxy), cluster: null, identity: null,
+    requestId: randomUUID(), ip: clientIp(req, proxyTrusted(policies.global.trustProxy)), cluster: null, identity: null,
     bytesIn: 0, bytesOut: 0, rejectedBy: null, errorCode: null, upstreamMs: null,
   };
   res.setHeader('x-request-id', ctx.requestId);

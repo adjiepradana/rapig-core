@@ -6,10 +6,10 @@
 //   gateway   --telemetry/requests/policy:applied-->  master  -->  dashboard (SSE)
 //   dashboard --policy:update-->                      master  -->  gateway (hot reload)
 import { fork } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, copyFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { DATA_DIR, ROOT_DIR, ensureSecrets } from './shared/secrets.js';
+import { DATA_DIR, ROOT_DIR, CONFIG_DIR, POLICIES_PATH, ensureSecrets } from './shared/secrets.js';
 import { loadPolicies } from './shared/policies.js';
 
 const [major, minor] = process.versions.node.split('.').map(Number);
@@ -22,6 +22,13 @@ if (major < 22 || (major === 22 && minor < 13)) {
 
 mkdirSync(DATA_DIR, { recursive: true });
 ensureSecrets();
+// When the config dir is relocated (e.g. onto the persistent volume) seed it once from the image defaults,
+// so policy edits made in the dashboard survive restarts.
+if (!existsSync(POLICIES_PATH)) {
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  copyFileSync(join(ROOT_DIR, 'config', 'policies.json'), POLICIES_PATH);
+  console.log(`[main] policies.json seeded into ${CONFIG_DIR}`);
+}
 loadPolicies(); // fail fast on a broken policies.json
 
 const { initAll, getDb, closeAll } = await import('./clusters/dbManager.js');

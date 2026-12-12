@@ -12,7 +12,7 @@ import { getDb } from '../clusters/dbManager.js';
 import { getSecrets } from '../shared/secrets.js';
 import { MAX_IMPORT_BYTES } from '../shared/limits.js';
 import { signJwt, verifyJwt } from '../shared/jwt.js';
-import { verifyPassword } from '../shared/passwords.js';
+import { verifyPassword, verifyPasswordAsync } from '../shared/passwords.js';
 import { loadPolicies, savePolicies, CLUSTERS } from '../shared/policies.js';
 import {
   createApiKey, listApiKeys, revokeApiKey, createUser, listUsers, setUserDisabled, setPassword, adminAudit,
@@ -21,6 +21,7 @@ import { toCsv } from '../shared/csv.js';
 import { pullApi, PullError } from './apiPull.js';
 import { sessionAlive, revokeSession } from '../shared/sessions.js';
 import { SlidingWindowLimiter } from '../gateway/middlewares/rateLimiter.js';
+import { clientIp as resolveIp, proxyTrusted } from '../gateway/middlewares/security.js';
 
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '127.0.0.1';
@@ -153,7 +154,7 @@ function session(req) {
   } catch { return null; }
 }
 
-const clientIp = (req) => (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
+const clientIp = (req) => resolveIp(req, proxyTrusted(false));
 const cookie = (value, maxAge) =>
   `${SESSION_COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${process.env.DASHBOARD_SECURE_COOKIE === '1' ? '; Secure' : ''}`;
 
@@ -374,9 +375,12 @@ async function handle(req, res) {
       const ip = clientIp(req);
       if (!loginLimiter.hit(`login:${ip}`, { windowMs: 60_000, max: 10 }).allowed) throw new ApiError(429, 'too many login attempts, wait a minute');
       const { username, password } = await readJson(req, 4096);
+      if (typeof username === 'string' && !loginLimiter.hit(`loginuser:${username.slice(0, 64).toLowerCase()}`, { windowMs: 60_000, max: 20 }).allowed) {
+        throw new ApiError(429, 'too many login attempts, wait a minute');
+      }
       const row = typeof username === 'string'
         ? getDb('control').prepare('SELECT * FROM admin_users WHERE username = ? AND disabled = 0').get(username) : undefined;
-      const ok = verifyPassword(String(password ?? ''), row?.password_hash);
+      const ok = await verifyPasswordAsync(String(password ?? ''), row?.password_hash);
       if (!row || !ok || row.role !== 'admin') {
         getDb('control').prepare(`INSERT INTO audit_logs (category, actor, actor_type, ip, method, path, status, detail)
                                   VALUES ('auth', ?, 'dashboard', ?, 'POST', '/api/login', 401, 'login failed')`).run(String(username ?? ''), ip);
