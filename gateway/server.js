@@ -16,7 +16,7 @@ import { POLICIES_PATH, getSecrets } from '../shared/secrets.js';
 import { getDb } from '../clusters/dbManager.js';
 import { Telemetry } from './telemetry.js';
 import {
-  GatewayError, clientIp, proxyTrusted, ipAllowed, identify, verifySignature, authorizeCluster, consumeNonce, issueToken, touchApiKey,
+  GatewayError, clientIp, proxyTrusted, secureTransport, ipAllowed, identify, verifySignature, authorizeCluster, consumeNonce, issueToken, touchApiKey,
 } from './middlewares/security.js';
 import { SlidingWindowLimiter } from './middlewares/rateLimiter.js';
 import { checkOperatingHours, upstreamDeadline } from './middlewares/timeControl.js';
@@ -214,7 +214,7 @@ async function handle(req, res) {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('cache-control', 'no-store');
   res.setHeader('x-frame-options', 'DENY');
-  if (HAS_TLS) res.setHeader('strict-transport-security', 'max-age=31536000');
+  if (secureTransport(req, policies.global.trustProxy)) res.setHeader('strict-transport-security', 'max-age=31536000');
   telemetry.requestStarted();
 
   res.once('close', () => {
@@ -238,7 +238,7 @@ async function handle(req, res) {
     const pathname = qIdx === -1 ? req.url : req.url.slice(0, qIdx);
     const search = qIdx === -1 ? '' : req.url.slice(qIdx);
 
-    if (pathname === '/health') return sendJson(res, 200, { status: 'ok', policiesVersion: policies.version });
+    if (pathname === '/health' || pathname === '/healthz') return sendJson(res, 200, { status: 'ok', policiesVersion: policies.version });
 
     if (pathname === '/auth/token') {
       ctx.isAuth = true;

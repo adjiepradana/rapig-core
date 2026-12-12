@@ -5,8 +5,7 @@
 // Binds to 127.0.0.1 by default; expose it only behind a VPN / reverse proxy.
 import http from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join, extname } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDb } from '../clusters/dbManager.js';
 import { getSecrets } from '../shared/secrets.js';
@@ -21,7 +20,8 @@ import { toCsv } from '../shared/csv.js';
 import { pullApi, PullError } from './apiPull.js';
 import { sessionAlive, revokeSession } from '../shared/sessions.js';
 import { SlidingWindowLimiter } from '../gateway/middlewares/rateLimiter.js';
-import { clientIp as resolveIp, proxyTrusted } from '../gateway/middlewares/security.js';
+import { loadAssets, respond } from './staticAssets.js';
+import { clientIp as resolveIp, proxyTrusted, secureTransport } from '../gateway/middlewares/security.js';
 
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '127.0.0.1';
@@ -34,7 +34,8 @@ const CSRF_HEADER = 'x-requested-with';
 const STATIC = {
   '/': 'index.html', '/index.html': 'index.html', '/style.css': 'style.css', '/app.js': 'app.js', '/fonts/fa-menu.woff2': 'fonts/fa-menu.woff2',
 };
-const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.woff2': 'font/woff2' };
+const ASSETS = loadAssets(PUBLIC_DIR, STATIC);
+const CSP = "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
 const secrets = getSecrets();
 const loginLimiter = new SlidingWindowLimiter();
 
@@ -352,19 +353,17 @@ async function handle(req, res) {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('x-frame-options', 'DENY');
   res.setHeader('referrer-policy', 'no-referrer');
+  if (secureTransport(req)) res.setHeader('strict-transport-security', 'max-age=31536000');
   try {
     const qIdx = req.url.indexOf('?');
     const path = qIdx === -1 ? req.url : req.url.slice(0, qIdx);
     const query = new URLSearchParams(qIdx === -1 ? '' : req.url.slice(qIdx + 1));
 
-    if (STATIC[path] && req.method === 'GET') {
-      const file = STATIC[path];
-      const data = await readFile(join(PUBLIC_DIR, file));
-      res.writeHead(200, {
-        'content-type': MIME[extname(file)], 'content-length': data.length, 'cache-control': 'no-cache',
-        'content-security-policy': "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'",
-      });
-      return res.end(data);
+    if (path === '/healthz') return sendJson(res, 200, { status: 'ok' });
+    if (ASSETS.has(path) && (req.method === 'GET' || req.method === 'HEAD')) {
+      const r = respond(ASSETS.get(path), req, query);
+      res.writeHead(r.status, { ...r.headers, 'content-security-policy': CSP });
+      return res.end(req.method === 'HEAD' ? undefined : r.body);
     }
     if (!path.startsWith('/api/')) throw new ApiError(404, 'not found');
 

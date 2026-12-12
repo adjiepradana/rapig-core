@@ -131,3 +131,25 @@ test('spoofed X-Forwarded-For prefix does not change the rate-limit identity', a
   assert.equal(r.status, 200);
   assert.ok(r.headers.get('x-ratelimit-ip-limit'));
 });
+
+test('dashboard assets: compressed, ETag/304, immutable versioned URLs', async () => {
+  const D = `http://127.0.0.1:${GW_PORT + 1000}`;
+  const html = await fetch(`${D}/`, { headers: { 'accept-encoding': 'br' } });
+  assert.equal(html.headers.get('content-encoding'), 'br');
+  assert.equal(html.headers.get('cache-control'), 'no-cache');
+  const text = await (await fetch(`${D}/`, { headers: { 'accept-encoding': 'identity' } })).text();
+  const css = /href="(\/style\.css\?v=[0-9a-f]{12})"/.exec(text)?.[1];
+  const js = /src="(\/app\.js\?v=[0-9a-f]{12})"/.exec(text)?.[1];
+  assert.ok(css && js, 'index.html references content-hashed asset URLs');
+  const a = await fetch(D + js, { headers: { 'accept-encoding': 'gzip' } });
+  assert.equal(a.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(a.headers.get('content-encoding'), 'gzip');
+  const again = await fetch(`${D}/`, { headers: { 'if-none-match': html.headers.get('etag') } });
+  assert.equal(again.status, 304);
+  assert.equal((await fetch(`${D}/app.js?v=stale`)).headers.get('cache-control'), 'no-cache', 'wrong version is never immutable');
+  assert.equal(html.headers.get('strict-transport-security'), null, 'no HSTS over plain http');
+  const https = await fetch(`${D}/`, { headers: { 'x-forwarded-proto': 'https' } });
+  assert.match(https.headers.get('strict-transport-security') ?? '', /max-age=31536000/);
+  const gw = await fetch(`${G}/health`, { headers: { 'x-forwarded-proto': 'https' } });
+  assert.match(gw.headers.get('strict-transport-security') ?? '', /max-age=31536000/);
+});

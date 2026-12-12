@@ -36,6 +36,12 @@ export function proxyTrusted(policyFlag) {
   return v === undefined || v === '' ? Boolean(policyFlag) : /^(1|true|yes)$/i.test(v);
 }
 
+/** True when the client reached us over HTTPS: our own TLS, or a trusted proxy that says so. */
+export function secureTransport(req, policyFlag = false) {
+  if (req.socket.encrypted) return true;
+  return proxyTrusted(policyFlag) && String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1).trim() === 'https';
+}
+
 export function clientIp(req, trustProxy) {
   if (trustProxy) {
     const xff = req.headers['x-forwarded-for'];
