@@ -8,3 +8,4 @@ data/*
 *.pem
 *.key
 config/policies.json.tmp*
+__pycache__/
