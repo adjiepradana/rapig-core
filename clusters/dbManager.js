@@ -66,17 +66,20 @@ const SCHEMAS = {
   `,
   frontoffice: `
     CREATE TABLE IF NOT EXISTS frontoffice_employees (
-      id              INTEGER PRIMARY KEY,
-      nip             TEXT NOT NULL UNIQUE,
-      nama_lengkap    TEXT NOT NULL,
-      jenis_pekerjaan TEXT NOT NULL,             -- free text: follows the imported data
-      cabang_toko     TEXT NOT NULL,
-      provinsi        TEXT NOT NULL,
-      kota            TEXT NOT NULL,
-      kecamatan       TEXT NOT NULL,
-      status_aktif    INTEGER NOT NULL DEFAULT 1 CHECK (status_aktif IN (0,1)),
-      created_at      TEXT NOT NULL DEFAULT ${NOW},
-      updated_at      TEXT NOT NULL DEFAULT ${NOW}
+      id               INTEGER PRIMARY KEY,
+      nip              TEXT NOT NULL UNIQUE,
+      nama_lengkap     TEXT NOT NULL,
+      jenis_pekerjaan  TEXT NOT NULL,             -- free text: follows the imported data
+      cabang_toko      TEXT NOT NULL,
+      perusahaan       TEXT,
+      sub_divisi       TEXT,
+      kategori_jabatan TEXT,
+      provinsi         TEXT NOT NULL,
+      kota             TEXT NOT NULL,
+      kecamatan        TEXT NOT NULL,
+      status_aktif     INTEGER NOT NULL DEFAULT 1 CHECK (status_aktif IN (0,1)),
+      created_at       TEXT NOT NULL DEFAULT ${NOW},
+      updated_at       TEXT NOT NULL DEFAULT ${NOW}
     );
     CREATE INDEX IF NOT EXISTS idx_fo_cabang ON frontoffice_employees(cabang_toko);
     CREATE INDEX IF NOT EXISTS idx_fo_wilayah ON frontoffice_employees(provinsi, kota, kecamatan);
@@ -89,6 +92,8 @@ const SCHEMAS = {
       nama_lengkap        TEXT NOT NULL,
       divisi              TEXT NOT NULL,         -- free text: follows the imported data
       asal_kota_kabupaten TEXT NOT NULL,
+      perusahaan          TEXT,
+      jabatan             TEXT,
       data_sensitif_enc   TEXT,                  -- AES-256-GCM(JSON)
       created_at          TEXT NOT NULL DEFAULT ${NOW},
       updated_at          TEXT NOT NULL DEFAULT ${NOW}
@@ -173,6 +178,15 @@ export function getDb(name) {
   db.exec(SCHEMAS[name]);
   // Columns added after the first release.
   if (name === 'control') addColumn(db, 'admin_users', 'session_version INTEGER NOT NULL DEFAULT 0');
+  if (name === 'frontoffice') {
+    addColumn(db, 'frontoffice_employees', 'perusahaan TEXT');
+    addColumn(db, 'frontoffice_employees', 'sub_divisi TEXT');
+    addColumn(db, 'frontoffice_employees', 'kategori_jabatan TEXT');
+  }
+  if (name === 'backoffice') {
+    addColumn(db, 'backoffice_employees', 'perusahaan TEXT');
+    addColumn(db, 'backoffice_employees', 'jabatan TEXT');
+  }
   if (name === 'transactions') {
     addColumn(db, 'transaction_users', 'transaksi_lama INTEGER NOT NULL DEFAULT 0 CHECK (transaksi_lama IN (0,1))');
     addColumn(db, 'transaction_users', 'cabang_toko TEXT'); // NULL = registered centrally; branch keys cannot see it

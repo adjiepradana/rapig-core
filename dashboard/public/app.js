@@ -490,7 +490,10 @@ async function loadFrontoffice() {
     { label: 'NIP', key: 'nip' },
     { label: 'Nama', key: 'nama_lengkap' },
     { label: 'Jabatan', key: 'jenis_pekerjaan' },
+    { label: 'Kategori', fmt: (r) => r.kategori_jabatan || '–' },
+    { label: 'Sub divisi', fmt: (r) => r.sub_divisi || '–' },
     { label: 'Cabang', key: 'cabang_toko' },
+    { label: 'Perusahaan', fmt: (r) => r.perusahaan || '–' },
     { label: 'Provinsi', key: 'provinsi' },
     { label: 'Kota', key: 'kota' },
     { label: 'Kecamatan', key: 'kecamatan' },
@@ -517,13 +520,18 @@ async function loadBackoffice() {
   const q = qs({ ...boState.filters, limit: boState.limit, offset: boState.offset });
   const [list, stats] = await Promise.all([
     api('GET', `/api/data/backoffice/employees?${q}`),
-    api('GET', `/api/data/backoffice/stats?${qs({ divisi: boState.filters.divisi, asal_kota_kabupaten: boState.filters.asal_kota_kabupaten, group_by: $('#bo-group').value })}`),
+    api('GET', `/api/data/backoffice/stats?${qs({
+      divisi: boState.filters.divisi, asal_kota_kabupaten: boState.filters.asal_kota_kabupaten,
+      perusahaan: boState.filters.perusahaan, jabatan: boState.filters.jabatan, group_by: $('#bo-group').value,
+    })}`),
   ]);
   const reveal = boState.filters.include_sensitive === '1';
   renderTable($('#bo-table'), [
     { label: 'NIP', key: 'nip' },
     { label: 'Nama', key: 'nama_lengkap' },
     { label: 'Divisi', key: 'divisi' },
+    { label: 'Jabatan', fmt: (r) => r.jabatan || '–' },
+    { label: 'Perusahaan', fmt: (r) => r.perusahaan || '–' },
     { label: 'Asal kota/kab.', key: 'asal_kota_kabupaten' },
     reveal
       ? { label: 'Data sensitif (didekripsi)', wrap: true, fmt: (r) => (r.data_sensitif ? Object.entries(r.data_sensitif).map(([k, v]) => `${k}: ${v}`).join(' · ') : '–') }

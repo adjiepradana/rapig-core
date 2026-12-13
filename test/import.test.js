@@ -231,6 +231,12 @@ test('API pull follows pages and refuses local or foreign targets', async () => 
     const page = Number(url.searchParams.get('page') ?? 1);
     if (url.pathname === '/away') return res.end(JSON.stringify({ data: [{ n: 1 }], next: 'http://example.com/x' }));
     if (url.pathname === '/linked') return res.end(JSON.stringify({ data: [{ n: page }], next: page < 3 ? `/linked?page=${page + 1}` : null }));
+    if (url.pathname === '/offset') {
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      const limit = Number(url.searchParams.get('limit') ?? 2);
+      const rows = [{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }];
+      return res.end(JSON.stringify({ total: rows.length, limit, offset, data: rows.slice(offset, offset + limit) }));
+    }
     return res.end(JSON.stringify({ result: { list: page < 3 ? [{ n: page }] : [] } }));
   });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
@@ -243,6 +249,7 @@ test('API pull follows pages and refuses local or foreign targets', async () => 
     process.env.RAPIG_PULL_ALLOW_LOCAL = '1';
     const rows = async (options) => JSON.parse((await pullApi({ headers, ...options })).buffer);
     assert.deepEqual(await rows({ url: `${base}/linked` }), [{ n: 1 }, { n: 2 }, { n: 3 }]);
+    assert.deepEqual(await rows({ url: `${base}/offset` }), [{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }]);
     assert.deepEqual(await rows({ url: `${base}/paged`, path: 'result.list', pageParam: 'page' }), [{ n: 1 }, { n: 2 }]);
     await assert.rejects(pullApi({ url: `${base}/away`, headers }), /server lain/);
     await assert.rejects(pullApi({ url: `${base}/linked` }), /401/);
@@ -261,4 +268,66 @@ test('jabatan and divisi are stored as the imported data names them', () => {
   assert.equal(r.clusters.backoffice.inserted, 1);
   assert.equal(getDb('frontoffice').prepare("SELECT jenis_pekerjaan AS j FROM frontoffice_employees WHERE nip = 'J1'").get().j, 'Supervisor Gerai');
   assert.equal(getDb('backoffice').prepare("SELECT divisi AS d FROM backoffice_employees WHERE nip = 'J2'").get().d, 'Staf Pajak');
+});
+
+test('external employee API schema (perusahaan, sub_divisi, posisi_jabatan, kategori_jabatan) splits frontoffice and backoffice cleanly', () => {
+  const payload = {
+    total: 3,
+    limit: 100,
+    offset: 0,
+    data: [
+      {
+        nip: 'EMA.0821001',
+        nama: 'Bunga Claudia Laura',
+        cabang: 'Sunter',
+        perusahaan: 'PT Raja Emas Indonesia',
+        sub_divisi: 'Frontliner',
+        posisi_jabatan: 'Head',
+        kategori_jabatan: 'Head Store',
+        updated_at: '2026-12-09T02:00:00Z',
+      },
+      {
+        nip: 'EMA.0121001',
+        nama: 'Ayu Yuliani',
+        cabang: 'Finance',
+        perusahaan: 'PT Emas Murni Asli',
+        sub_divisi: '',
+        posisi_jabatan: 'Manager (MG)',
+        kategori_jabatan: 'Manager (MG)',
+        updated_at: '2026-12-13T14:31:24.359686Z',
+      },
+      {
+        nip: 'EMA.0121002',
+        nama: 'Meika Damayanti',
+        cabang: 'HRGA',
+        perusahaan: 'PT Emas Murni Asli',
+        sub_divisi: 'Admin Finance',
+        posisi_jabatan: 'Leader Area',
+        kategori_jabatan: 'Leader Area',
+        updated_at: '2026-12-13T14:31:24.359686Z',
+      },
+    ],
+  };
+  const r = runImport(Buffer.from(JSON.stringify(payload)), { actor, commit: true });
+  assert.equal(r.clusters.frontoffice.inserted, 1);
+  assert.equal(r.clusters.backoffice.inserted, 2);
+  assert.equal(r.clusters.frontoffice.failed, 0);
+  assert.equal(r.clusters.backoffice.failed, 0);
+  assert.equal(r.unclassified, 0);
+  assert.deepEqual(r.ignoredColumns, []);
+  const fo = getDb('frontoffice').prepare("SELECT * FROM frontoffice_employees WHERE nip = 'EMA.0821001'").get();
+  assert.equal(fo.jenis_pekerjaan, 'Head');
+  assert.equal(fo.cabang_toko, 'Sunter');
+  assert.equal(fo.perusahaan, 'PT Raja Emas Indonesia');
+  assert.equal(fo.sub_divisi, 'Frontliner');
+  assert.equal(fo.kategori_jabatan, 'Head Store');
+  assert.equal(fo.provinsi, 'Tidak diketahui');
+  const bo1 = getDb('backoffice').prepare("SELECT * FROM backoffice_employees WHERE nip = 'EMA.0121001'").get();
+  assert.equal(bo1.divisi, 'Finance');
+  assert.equal(bo1.jabatan, 'Manager (MG)');
+  assert.equal(bo1.perusahaan, 'PT Emas Murni Asli');
+  assert.equal(bo1.asal_kota_kabupaten, 'Tidak diketahui');
+  const bo2 = getDb('backoffice').prepare("SELECT * FROM backoffice_employees WHERE nip = 'EMA.0121002'").get();
+  assert.equal(bo2.divisi, 'Admin Finance');
+  assert.equal(bo2.jabatan, 'Leader Area');
 });

@@ -7,14 +7,16 @@ import {
   HttpError, validate, pagination, buildWhere, parseId, isUniqueViolation, notFound, forbidden, nowIso,
 } from './common.js';
 
-const FILTERS = ['divisi', 'asal_kota_kabupaten'];
-const GROUPABLE = ['divisi', 'asal_kota_kabupaten'];
+const FILTERS = ['divisi', 'asal_kota_kabupaten', 'perusahaan', 'jabatan'];
+const GROUPABLE = ['divisi', 'asal_kota_kabupaten', 'perusahaan', 'jabatan'];
 
 const SPEC = {
   nip: { type: 'string', required: true, max: 32, pattern: /^[A-Za-z0-9.\-]+$/ },
   nama_lengkap: { type: 'string', required: true, max: 120 },
   divisi: { type: 'string', required: true, max: 80 }, // any value, as the imported data names it
   asal_kota_kabupaten: { type: 'string', required: true, max: 120 },
+  perusahaan: { type: 'string', max: 120 },
+  jabatan: { type: 'string', max: 80 },
   data_sensitif: { type: 'object', maxBytes: 4096 },
 };
 
@@ -60,10 +62,12 @@ function stats(query) {
   }
   if (!GROUPABLE.includes(groupBy)) throw new HttpError(400, 'INVALID_GROUP', `group_by must be one of ${GROUPABLE.join(', ')}, matrix`);
   const { where, params } = buildWhere(query, FILTERS);
+  const keyExpr = ['perusahaan', 'jabatan'].includes(groupBy)
+    ? `COALESCE(NULLIF(${groupBy}, ''), 'Tidak diisi')` : groupBy;
   return {
     group_by: groupBy,
-    data: db().prepare(`SELECT ${groupBy} AS key, COUNT(*) AS total FROM backoffice_employees ${where}
-                        GROUP BY ${groupBy} ORDER BY total DESC, key`).all(params),
+    data: db().prepare(`SELECT ${keyExpr} AS key, COUNT(*) AS total FROM backoffice_employees ${where}
+                        GROUP BY ${keyExpr} ORDER BY total DESC, key`).all(params),
   };
 }
 
@@ -71,9 +75,12 @@ function create(body) {
   const { data_sensitif, ...v } = validate(body, SPEC);
   try {
     const r = db().prepare(`
-      INSERT INTO backoffice_employees (nip, nama_lengkap, divisi, asal_kota_kabupaten, data_sensitif_enc)
-      VALUES (:nip, :nama_lengkap, :divisi, :asal_kota_kabupaten, :enc)`,
-    ).run({ ...v, enc: data_sensitif ? encryptJson(data_sensitif, PURPOSE.BACKOFFICE_PII) : null });
+      INSERT INTO backoffice_employees (nip, nama_lengkap, divisi, asal_kota_kabupaten, perusahaan, jabatan, data_sensitif_enc)
+      VALUES (:nip, :nama_lengkap, :divisi, :asal_kota_kabupaten, :perusahaan, :jabatan, :enc)`,
+    ).run({
+      perusahaan: null, jabatan: null, ...v,
+      enc: data_sensitif ? encryptJson(data_sensitif, PURPOSE.BACKOFFICE_PII) : null,
+    });
     return { status: 201, body: { data: present(getRow(r.lastInsertRowid), false) } };
   } catch (err) {
     if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_NIP', `NIP ${v.nip} already exists`);

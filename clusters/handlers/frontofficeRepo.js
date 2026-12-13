@@ -5,14 +5,17 @@ import {
   HttpError, validate, pagination, buildWhere, parseId, isUniqueViolation, notFound, forbidden, nowIso,
 } from './common.js';
 
-const FILTERS = ['provinsi', 'kota', 'kecamatan', 'jenis_pekerjaan', 'cabang_toko', 'status_aktif'];
-const GROUPABLE = ['provinsi', 'kota', 'kecamatan', 'jenis_pekerjaan', 'cabang_toko'];
+const FILTERS = ['provinsi', 'kota', 'kecamatan', 'jenis_pekerjaan', 'cabang_toko', 'perusahaan', 'sub_divisi', 'kategori_jabatan', 'status_aktif'];
+const GROUPABLE = ['provinsi', 'kota', 'kecamatan', 'jenis_pekerjaan', 'cabang_toko', 'perusahaan', 'sub_divisi', 'kategori_jabatan'];
 
 const SPEC = {
   nip: { type: 'string', required: true, max: 32, pattern: /^[A-Za-z0-9.\-]+$/ },
   nama_lengkap: { type: 'string', required: true, max: 120 },
   jenis_pekerjaan: { type: 'string', required: true, max: 80 }, // jabatan: any value, as the imported data names it
   cabang_toko: { type: 'string', required: true, max: 120 },
+  perusahaan: { type: 'string', max: 120 },
+  sub_divisi: { type: 'string', max: 80 },
+  kategori_jabatan: { type: 'string', max: 80 },
   provinsi: { type: 'string', required: true, max: 80 },
   kota: { type: 'string', required: true, max: 80 },
   kecamatan: { type: 'string', required: true, max: 80 },
@@ -42,15 +45,17 @@ function stats(query, actor) {
   if (!GROUPABLE.includes(groupBy)) throw new HttpError(400, 'INVALID_GROUP', `group_by must be one of ${GROUPABLE.join(', ')}`);
   const extra = actor.cabang ? [['cabang_toko = :actor_cabang', { actor_cabang: actor.cabang }]] : [];
   const { where, params } = buildWhere(query, FILTERS, { extra });
+  const keyExpr = ['perusahaan', 'sub_divisi', 'kategori_jabatan'].includes(groupBy)
+    ? `COALESCE(NULLIF(${groupBy}, ''), 'Tidak diisi')` : groupBy;
   const rows = db().prepare(`
-    SELECT ${groupBy} AS key, COUNT(*) AS total, SUM(status_aktif) AS aktif
-    FROM frontoffice_employees ${where} GROUP BY ${groupBy} ORDER BY total DESC, key`).all(params);
+    SELECT ${keyExpr} AS key, COUNT(*) AS total, SUM(status_aktif) AS aktif
+    FROM frontoffice_employees ${where} GROUP BY ${keyExpr} ORDER BY total DESC, key`).all(params);
   // Jabatan breakdown per group, using whatever jabatan values the data holds.
   if (groupBy !== 'jenis_pekerjaan') {
     const byKey = new Map(rows.map((r) => [r.key, (r.per_jenis_pekerjaan = {})]));
     for (const r of db().prepare(`
-      SELECT ${groupBy} AS key, jenis_pekerjaan AS jenis, COUNT(*) AS n
-      FROM frontoffice_employees ${where} GROUP BY ${groupBy}, jenis_pekerjaan ORDER BY n DESC, jenis`).all(params)) {
+      SELECT ${keyExpr} AS key, jenis_pekerjaan AS jenis, COUNT(*) AS n
+      FROM frontoffice_employees ${where} GROUP BY ${keyExpr}, jenis_pekerjaan ORDER BY n DESC, jenis`).all(params)) {
       byKey.get(r.key)[r.jenis] = r.n;
     }
   }
@@ -65,9 +70,12 @@ function create(body, actor) {
   }
   try {
     const r = db().prepare(`
-      INSERT INTO frontoffice_employees (nip, nama_lengkap, jenis_pekerjaan, cabang_toko, provinsi, kota, kecamatan, status_aktif)
-      VALUES (:nip, :nama_lengkap, :jenis_pekerjaan, :cabang_toko, :provinsi, :kota, :kecamatan, :status_aktif)`,
-    ).run({ ...v, status_aktif: v.status_aktif ?? 1 });
+      INSERT INTO frontoffice_employees (nip, nama_lengkap, jenis_pekerjaan, cabang_toko, perusahaan, sub_divisi, kategori_jabatan, provinsi, kota, kecamatan, status_aktif)
+      VALUES (:nip, :nama_lengkap, :jenis_pekerjaan, :cabang_toko, :perusahaan, :sub_divisi, :kategori_jabatan, :provinsi, :kota, :kecamatan, :status_aktif)`,
+    ).run({
+      perusahaan: null, sub_divisi: null, kategori_jabatan: null,
+      ...v, status_aktif: v.status_aktif ?? 1,
+    });
     return { status: 201, body: { data: getById(r.lastInsertRowid) } };
   } catch (err) {
     if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_NIP', `NIP ${v.nip} already exists`);
