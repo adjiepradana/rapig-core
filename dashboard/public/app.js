@@ -315,6 +315,8 @@ function renderAnalytics(a) {
   // datalists for filters
   $('#dl-cabang').replaceChildren(...a.clusters.frontoffice.byCabang.map((r) => h('option', { value: r.key })));
   $('#dl-provinsi').replaceChildren(...a.wilayah.map((r) => h('option', { value: r.provinsi })));
+  $('#dl-jabatan').replaceChildren(...a.clusters.frontoffice.byJenisPekerjaan.map((r) => h('option', { value: r.key })));
+  $('#dl-divisi').replaceChildren(...a.clusters.backoffice.byDivisi.map((r) => h('option', { value: r.key })));
   if ($('[data-panel="wilayah"]').hidden) return;
   renderTable($('#wilayah-table'), [
     { label: 'Provinsi', key: 'provinsi' },
@@ -327,8 +329,7 @@ function renderAnalytics(a) {
   ], a.wilayah);
   const fo = a.clusters.frontoffice, bo = a.clusters.backoffice, tx = a.clusters.transactions;
   renderBars($('#bar-nominal'), a.wilayah.map((r) => ({ label: r.provinsi, value: r.nominal, extra: [{ label: 'Nasabah', value: fmtNum(r.nasabah) }] })), fmtRpShort);
-  const jenisLabel = { kasir: 'Kasir', penaksir: 'Penaksir', kepala_toko: 'Kepala toko' };
-  renderBars($('#bar-jenis'), fo.byJenisPekerjaan.map((r) => ({ label: jenisLabel[r.key] ?? r.key, value: r.total, extra: [{ label: 'Aktif', value: fmtNum(r.aktif) }] })));
+  renderBars($('#bar-jenis'), fo.byJenisPekerjaan.map((r) => ({ label: r.key, value: r.total, extra: [{ label: 'Aktif', value: fmtNum(r.aktif) }] })));
   renderBars($('#bar-divisi'), bo.byDivisi.map((r) => ({ label: r.key, value: r.total })));
   renderBars($('#bar-cabang'), fo.byCabang.map((r) => ({ label: r.key, value: r.total, extra: [{ label: 'Aktif', value: fmtNum(r.aktif) }] })));
   renderBars($('#bar-asal'), bo.byAsalKota.map((r) => ({ label: r.key, value: r.total })));
@@ -488,7 +489,7 @@ async function loadFrontoffice() {
   renderTable($('#fo-table'), [
     { label: 'NIP', key: 'nip' },
     { label: 'Nama', key: 'nama_lengkap' },
-    { label: 'Pekerjaan', key: 'jenis_pekerjaan' },
+    { label: 'Jabatan', key: 'jenis_pekerjaan' },
     { label: 'Cabang', key: 'cabang_toko' },
     { label: 'Provinsi', key: 'provinsi' },
     { label: 'Kota', key: 'kota' },
@@ -499,7 +500,7 @@ async function loadFrontoffice() {
   renderPager($('#fo-pager'), list, (o) => { foState.offset = o; loadFrontoffice().catch(fail); });
   renderBars($('#fo-stats'), stats.data.map((r) => ({
     label: r.key, value: r.total,
-    extra: [{ label: 'Aktif', value: fmtNum(r.aktif) }, { label: 'Kasir', value: fmtNum(r.kasir) }, { label: 'Penaksir', value: fmtNum(r.penaksir) }, { label: 'Kepala toko', value: fmtNum(r.kepala_toko) }],
+    extra: [{ label: 'Aktif', value: fmtNum(r.aktif) }, ...Object.entries(r.per_jenis_pekerjaan ?? {}).map(([jabatan, n]) => ({ label: jabatan, value: fmtNum(n) }))],
   })));
 }
 async function deactivateFo(r) {
@@ -598,7 +599,7 @@ async function sendImport(commit) {
 }
 
 const CATEGORY_LABEL = {
-  jenis_pekerjaan: 'Jenis pekerjaan', cabang_toko: 'Cabang', provinsi: 'Provinsi', divisi: 'Divisi',
+  jenis_pekerjaan: 'Jabatan', cabang_toko: 'Cabang', provinsi: 'Provinsi', divisi: 'Divisi',
   asal_kota_kabupaten: 'Asal kota/kab.', jenis_aktivitas: 'Aktivitas',
 };
 

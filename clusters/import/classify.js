@@ -1,7 +1,4 @@
 // Maps a raw row (any column naming) to one cluster + the body that cluster expects.
-import { JENIS_PEKERJAAN } from '../handlers/frontofficeRepo.js';
-import { DIVISI } from '../handlers/backofficeRepo.js';
-
 const COLUMNS = {
   klaster: ['klaster', 'cluster'],
   nip: ['nip', 'id_karyawan', 'kode_karyawan'],
@@ -63,8 +60,6 @@ function extraColumns(record) {
   return Object.fromEntries(out);
 }
 
-const PEKERJAAN_ALIAS = { kasir: 'kasir', penaksir: 'penaksir', kepala_toko: 'kepala_toko', kepala_cabang: 'kepala_toko' };
-const DIVISI_ALIAS = { ...Object.fromEntries(DIVISI.map((d) => [key(d), d])), hr: 'HRD', keuangan: 'FINANCE', audit_internal: 'AUDIT', hukum: 'LEGAL' };
 const AKTIVITAS_ALIAS = {
   jual_emas: 'JUAL_EMAS', jual: 'JUAL_EMAS', beli_emas: 'BELI_EMAS', beli: 'BELI_EMAS',
   hanya_daftar: 'HANYA_DAFTAR', daftar: 'HANYA_DAFTAR', registrasi: 'HANYA_DAFTAR',
@@ -120,13 +115,15 @@ function normalize(record) {
 
 /**
  * Returns { cluster, body, waktu? } or { error }.
- * Order: explicit "klaster" column -> job/division category -> transaction fields.
+ * Order: explicit "klaster" column -> employee columns -> transaction fields.
+ * Jabatan / divisi values are free text and stored as written, so the cluster of an employee row
+ * comes from its columns: a branch (cabang / kecamatan) means frontoffice, otherwise backoffice.
  */
 export function classify(record) {
   const f = normalize(record);
-  const job = f.jabatan ? key(f.jabatan) : null;
-  const isFront = Boolean(f.jenis_pekerjaan || (job && PEKERJAAN_ALIAS[job]));
-  const isBack = Boolean(f.divisi || (job && DIVISI_ALIAS[job]));
+  const atBranch = Boolean(f.cabang_toko || f.kecamatan);
+  const isFront = Boolean(f.jenis_pekerjaan || (f.jabatan && !f.divisi && atBranch));
+  const isBack = Boolean(f.divisi || (f.jabatan && !f.jenis_pekerjaan && !atBranch && (f.asal || f.kota)));
   const isTx = Boolean(f.jenis_aktivitas || f.gramasi || (f.no_telepon && !f.nip));
 
   let cluster = f.klaster ? { frontoffice: 'frontoffice', backoffice: 'backoffice', transactions: 'transactions', transaksi: 'transactions' }[key(f.klaster)] : null;
@@ -136,7 +133,7 @@ export function classify(record) {
     if (isFront) cluster = 'frontoffice';
     else if (isBack) cluster = 'backoffice';
     else if (isTx) cluster = 'transactions';
-    else return { error: 'tidak cocok dengan kategori mana pun (jabatan/divisi/aktivitas tidak dikenali)' };
+    else return { error: 'tidak cocok dengan kategori mana pun (karyawan perlu jabatan + cabang, atau divisi/jabatan + asal kota; transaksi perlu aktivitas/no_telepon)' };
   }
 
   if (cluster === 'frontoffice') {
@@ -144,7 +141,7 @@ export function classify(record) {
     return {
       cluster,
       body: {
-        nip: f.nip, nama_lengkap: f.nama, jenis_pekerjaan: jenis && (PEKERJAAN_ALIAS[key(jenis)] ?? jenis),
+        nip: f.nip, nama_lengkap: f.nama, jenis_pekerjaan: jenis,
         cabang_toko: f.cabang_toko, provinsi: f.provinsi, kota: f.kota, kecamatan: f.kecamatan,
         status_aktif: f.status_aktif && (STATUS_ALIAS[key(f.status_aktif)] ?? f.status_aktif),
       },
@@ -156,7 +153,7 @@ export function classify(record) {
     return {
       cluster,
       body: {
-        nip: f.nip, nama_lengkap: f.nama, divisi: divisi && (DIVISI_ALIAS[key(divisi)] ?? divisi),
+        nip: f.nip, nama_lengkap: f.nama, divisi,
         asal_kota_kabupaten: f.asal ?? f.kota,
         data_sensitif: Object.keys(secret).length ? secret : undefined,
       },

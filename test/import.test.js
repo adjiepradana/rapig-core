@@ -61,7 +61,7 @@ test('preview writes nothing; commit clusters rows; re-upload adds nothing', () 
 });
 
 test('json and sqlite sources; invalid row is rolled back alone', () => {
-  const json = { karyawan: [{ nip: 'F2', nama: 'A', jabatan: 'kasir' }], nasabah: [{ nama: 'B', no_telepon: '081211112222', provinsi: 'Bali', kota: 'Kota Denpasar', kecamatan: 'X', jenis_transaksi: 'beli', gram: -1, nominal: 5, tanggal: '2026-01-01' }] };
+  const json = { karyawan: [{ nip: 'F2', nama: 'A', jabatan: 'Staf Gudang', cabang: 'Toko A' }], nasabah: [{ nama: 'B', no_telepon: '081211112222', provinsi: 'Bali', kota: 'Kota Denpasar', kecamatan: 'X', jenis_transaksi: 'beli', gram: -1, nominal: 5, tanggal: '2026-01-01' }] };
   const r = runImport(Buffer.from(JSON.stringify(json)), { actor, commit: true });
   assert.equal(r.clusters.frontoffice.failed, 1);
   assert.equal(r.clusters.transactions.failed, 1);
@@ -250,4 +250,15 @@ test('API pull follows pages and refuses local or foreign targets', async () => 
     delete process.env.RAPIG_PULL_ALLOW_LOCAL;
     server.close();
   }
+});
+
+test('jabatan and divisi are stored as the imported data names them', () => {
+  const csv = 'NIP;Nama;Jabatan;Cabang;Provinsi;Kota;Kecamatan;Asal Kota\n'
+    + 'J1;Ani;Supervisor Gerai;Toko B;Bali;Kota Denpasar;Kuta;\n'
+    + 'J2;Bima;Staf Pajak;;;;;Kota Bogor\n';
+  const r = runImport(Buffer.from(csv), { actor, commit: true });
+  assert.equal(r.clusters.frontoffice.inserted, 1);
+  assert.equal(r.clusters.backoffice.inserted, 1);
+  assert.equal(getDb('frontoffice').prepare("SELECT jenis_pekerjaan AS j FROM frontoffice_employees WHERE nip = 'J1'").get().j, 'Supervisor Gerai');
+  assert.equal(getDb('backoffice').prepare("SELECT divisi AS d FROM backoffice_employees WHERE nip = 'J2'").get().d, 'Staf Pajak');
 });

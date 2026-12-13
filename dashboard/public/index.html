@@ -98,7 +98,7 @@
         <header class="page-head"><h1>Karyawan Frontoffice</h1><span class="muted">frontoffice.db · cabang toko</span></header>
         <form class="card filters" id="fo-filters">
           <input name="q" placeholder="Cari nama / NIP">
-          <select name="jenis_pekerjaan"><option value="">Semua pekerjaan</option><option value="kasir">Kasir</option><option value="penaksir">Penaksir</option><option value="kepala_toko">Kepala toko</option></select>
+          <input name="jenis_pekerjaan" placeholder="Jabatan" list="dl-jabatan">
           <input name="cabang_toko" placeholder="Cabang toko" list="dl-cabang">
           <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
           <input name="kota" placeholder="Kota">
@@ -110,7 +110,7 @@
           <div class="card"><div class="table-wrap"><table id="fo-table"></table></div><div class="pager" id="fo-pager"></div></div>
           <div class="card">
             <div class="row-between"><h3>Rekap</h3>
-              <select id="fo-group"><option value="provinsi">per provinsi</option><option value="kota">per kota</option><option value="kecamatan">per kecamatan</option><option value="cabang_toko">per cabang</option><option value="jenis_pekerjaan">per jenis pekerjaan</option></select>
+              <select id="fo-group"><option value="provinsi">per provinsi</option><option value="kota">per kota</option><option value="kecamatan">per kecamatan</option><option value="cabang_toko">per cabang</option><option value="jenis_pekerjaan">per jabatan</option></select>
             </div>
             <div id="fo-stats" class="bars"></div>
           </div>
@@ -120,7 +120,7 @@
           <form id="fo-create" class="form-grid">
             <label>NIP <input name="nip" required></label>
             <label>Nama lengkap <input name="nama_lengkap" required></label>
-            <label>Jenis pekerjaan <select name="jenis_pekerjaan"><option value="kasir">Kasir</option><option value="penaksir">Penaksir</option><option value="kepala_toko">Kepala toko</option></select></label>
+            <label>Jabatan <input name="jenis_pekerjaan" required list="dl-jabatan"></label>
             <label>Cabang toko <input name="cabang_toko" required list="dl-cabang"></label>
             <label>Provinsi <input name="provinsi" required list="dl-provinsi"></label>
             <label>Kota <input name="kota" required></label>
@@ -135,7 +135,7 @@
         <header class="page-head"><h1>Karyawan Backoffice</h1><span class="muted">backoffice.db · kantor pusat · data pribadi terenkripsi AES-256-GCM</span></header>
         <form class="card filters" id="bo-filters">
           <input name="q" placeholder="Cari nama / NIP">
-          <select name="divisi"><option value="">Semua divisi</option><option>HRD</option><option>FINANCE</option><option>AUDIT</option><option>IT</option><option>LEGAL</option></select>
+          <input name="divisi" placeholder="Divisi" list="dl-divisi">
           <input name="asal_kota_kabupaten" placeholder="Asal kota / kabupaten">
           <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan data sensitif (didekripsi)</label>
           <button class="btn primary">Terapkan</button>
@@ -154,7 +154,7 @@
           <form id="bo-create" class="form-grid">
             <label>NIP <input name="nip" required></label>
             <label>Nama lengkap <input name="nama_lengkap" required></label>
-            <label>Divisi <select name="divisi"><option>HRD</option><option>FINANCE</option><option>AUDIT</option><option>IT</option><option>LEGAL</option></select></label>
+            <label>Divisi <input name="divisi" required list="dl-divisi"></label>
             <label>Asal kota / kabupaten <input name="asal_kota_kabupaten" required></label>
             <label>NIK (sensitif) <input name="nik"></label>
             <label>Alamat (sensitif) <input name="alamat"></label>
@@ -301,8 +301,8 @@
         </div>
         <details class="card">
           <summary>Kolom yang dikenali</summary>
-          <p><strong>Frontoffice</strong> (jabatan kasir / penaksir / kepala toko): <code>nip, nama, jabatan, cabang, provinsi, kota, kecamatan, status</code></p>
-          <p><strong>Backoffice</strong> (divisi HRD / Finance / Audit / IT / Legal): <code>nip, nama, divisi, asal_kota</code>; sensitif (dienkripsi): <code>nik, alamat, no_rekening, npwp, gaji, no_telepon</code></p>
+          <p><strong>Frontoffice</strong> (karyawan cabang; jabatan bebas, disimpan sesuai data): <code>nip, nama, jabatan, cabang, provinsi, kota, kecamatan, status</code></p>
+          <p><strong>Backoffice</strong> (kantor pusat, tanpa cabang; divisi bebas, disimpan sesuai data): <code>nip, nama, divisi, asal_kota</code>; sensitif (dienkripsi): <code>nik, alamat, no_rekening, npwp, gaji, no_telepon</code></p>
           <p><strong>Transaksi</strong>: <code>nama, no_telepon, provinsi, kota, kecamatan, jenis_transaksi, gramasi, nominal, tanggal</code> (jual/beli wajib bertanggal)</p>
           <p><strong>Migrasi nasabah</strong>: <code>nama, no_telepon, kota, kecamatan</code>, opsional <code>provinsi, status_transaksi, pernah_jual, pernah_beli</code> (ya / tidak)</p>
           <p><strong>Kolom bebas nasabah</strong>: kolom lain pada baris transaksi/nasabah ikut disimpan (terenkripsi) dan tampil di menu Nasabah. Kolom pribadi (NIK, alamat, email, rekening, dan sejenisnya) hanya keluar di export dengan data sensitif.</p>
@@ -316,7 +316,7 @@
         <div class="card"><h3>Rekap per provinsi (karyawan frontoffice &amp; nasabah)</h3><div class="table-wrap"><table id="wilayah-table"></table></div></div>
         <div class="grid-3">
           <div class="card"><h3>Nominal transaksi per provinsi (Rp)</h3><div id="bar-nominal" class="bars"></div></div>
-          <div class="card"><h3>Karyawan frontoffice per jenis pekerjaan</h3><div id="bar-jenis" class="bars"></div></div>
+          <div class="card"><h3>Karyawan frontoffice per jabatan</h3><div id="bar-jenis" class="bars"></div></div>
           <div class="card"><h3>Karyawan backoffice per divisi</h3><div id="bar-divisi" class="bars"></div></div>
           <div class="card"><h3>Karyawan per cabang toko</h3><div id="bar-cabang" class="bars"></div></div>
           <div class="card"><h3>Backoffice per asal kota/kabupaten</h3><div id="bar-asal" class="bars"></div></div>
@@ -391,6 +391,8 @@
 
   <datalist id="dl-cabang"></datalist>
   <datalist id="dl-provinsi"></datalist>
+  <datalist id="dl-jabatan"></datalist>
+  <datalist id="dl-divisi"></datalist>
   <div id="tooltip" class="tooltip" hidden></div>
 </body>
 </html>

@@ -73,8 +73,8 @@ Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan *
        |
        v
   Impor --> dikelompokkan otomatis
-       |       |-- jabatan kasir / penaksir / kepala toko --> frontoffice.db
-       |       |-- divisi HRD / Finance / Audit / IT / Legal --> backoffice.db
+       |       |-- jabatan + cabang / kecamatan --> frontoffice.db
+       |       |-- divisi, atau jabatan tanpa cabang --> backoffice.db
        |       `-- nomor telepon / jual / beli --> transactions.db
        v
   Export --> CSV / JSON (bisa diimpor lagi bila data sensitif disertakan)
@@ -247,7 +247,7 @@ Daftar selalu berbentuk `{ "data": [...], "total": N, "limit": L, "offset": O }`
 
 | Klaster | Endpoint |
 |---|---|
-| frontoffice | `GET/POST /frontoffice/employees`, `GET/PATCH/DELETE /frontoffice/employees/:id` (DELETE = nonaktifkan), `GET /frontoffice/stats?group_by=provinsi\|kota\|kecamatan\|cabang_toko\|jenis_pekerjaan`. Filter: `provinsi, kota, kecamatan, jenis_pekerjaan, cabang_toko, status_aktif, q` |
+| frontoffice | `GET/POST /frontoffice/employees`, `GET/PATCH/DELETE /frontoffice/employees/:id` (DELETE = nonaktifkan), `GET /frontoffice/stats?group_by=provinsi\|kota\|kecamatan\|cabang_toko\|jenis_pekerjaan` (tiap baris berisi `per_jenis_pekerjaan`: jumlah per jabatan yang ada di data). Filter: `provinsi, kota, kecamatan, jenis_pekerjaan, cabang_toko, status_aktif, q` |
 | backoffice | `GET/POST /backoffice/employees`, `GET/PATCH/DELETE /backoffice/employees/:id`, `GET /backoffice/stats?group_by=divisi\|asal_kota_kabupaten\|matrix`. `?include_sensitive=1` (khusus admin) mendekripsi `data_sensitif` |
 | transactions | `GET/POST /transactions/users` (POST = pendaftaran + log `HANYA_DAFTAR`), `GET/PATCH /transactions/users/:id`, `GET /transactions/users/:id/transactions`, `GET/POST /transactions/records` (`JUAL_EMAS`/`BELI_EMAS`), `GET /transactions/stats`, `GET /transactions/audit[/verify]` (khusus admin) |
 | nasabah (alias) | `/api/nasabah/...`, lihat [API Nasabah](#api-nasabah) |
@@ -258,8 +258,8 @@ Daftar selalu berbentuk `{ "data": [...], "total": N, "limit": L, "offset": O }`
 |---|---|
 | Nasabah (`POST /api/nasabah`) | `nama_user`, `no_telepon` (format `08…`, 9–14 digit), `provinsi`, `kota_kabupaten`, `kecamatan`; opsional `data_tambahan` |
 | Transaksi (`POST /api/transactions/records`) | `user_id`, `jenis_aktivitas` (`JUAL_EMAS`\|`BELI_EMAS`), `gramasi` (> 0), `nominal` (Rupiah, bilangan bulat) |
-| Karyawan frontoffice | `nip`, `nama_lengkap`, `jenis_pekerjaan` (`kasir`\|`penaksir`\|`kepala_toko`), `cabang_toko`, `provinsi`, `kota`, `kecamatan` |
-| Karyawan backoffice | `nip`, `nama_lengkap`, `divisi` (`HRD`\|`FINANCE`\|`AUDIT`\|`IT`\|`LEGAL`), `asal_kota_kabupaten`; opsional `data_sensitif` (objek, tersimpan terenkripsi) |
+| Karyawan frontoffice | `nip`, `nama_lengkap`, `jenis_pekerjaan` (jabatan, teks bebas maks. 80 karakter, disimpan sesuai data), `cabang_toko`, `provinsi`, `kota`, `kecamatan` |
+| Karyawan backoffice | `nip`, `nama_lengkap`, `divisi` (teks bebas maks. 80 karakter, disimpan sesuai data), `asal_kota_kabupaten`; opsional `data_sensitif` (objek, tersimpan terenkripsi) |
 
 **Contoh: mendaftarkan nasabah lalu mencatat pembelian emas**
 
@@ -319,7 +319,7 @@ Dashboard → menu **Data**. Terima CSV/TSV, Excel `.xlsx`, JSON (array baris at
 
 Berkas besar butuh waktu dan memori: 100 MB (±1 juta baris) memakan 2–4 menit **per langkah** (pratinjau, lalu impor) dan RAM sekitar 2 GB. **Selama itu data engine tidak melayani request lain**, jadi impor di luar jam operasional. Bila dashboard menyerah setelah 5 menit, impor tetap berjalan di belakang; cek datanya dulu sebelum mengulang (mengulang aman, data yang sudah ada dilewati).
 
-- Tiap baris diarahkan ke klaster dari jabatan/divisi/aktivitasnya; kolom `klaster` dapat dipakai untuk menentukan tujuan secara eksplisit. Daftar kolom yang dikenali ada di halaman Upload Data.
+- Tiap baris diarahkan ke klaster dari kolomnya: karyawan dengan cabang/kecamatan ke frontoffice, karyawan dengan divisi atau tanpa cabang (pakai asal kota) ke backoffice, aktivitas/nomor telepon ke transaksi. Nilai jabatan dan divisi tidak dibatasi daftar tetap: disimpan apa adanya sesuai data yang diimpor; kolom `klaster` dapat dipakai untuk menentukan tujuan secara eksplisit. Daftar kolom yang dikenali ada di halaman Upload Data.
 - **Pratinjau** menjalankan impor lalu membatalkannya (rollback), jadi tidak ada yang tersimpan sampai tombol impor ditekan.
 - Validasi, enkripsi, dan audit trail sama dengan input manual. NIP, nomor telepon, dan transaksi yang sudah ada dilewati (tidak ditimpa).
 - Transaksi jual/beli wajib punya tanggal dan nomor telepon pada baris yang sama (tidak ada penggabungan antar-tabel).

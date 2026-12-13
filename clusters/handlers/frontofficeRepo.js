@@ -5,14 +5,13 @@ import {
   HttpError, validate, pagination, buildWhere, parseId, isUniqueViolation, notFound, forbidden, nowIso,
 } from './common.js';
 
-export const JENIS_PEKERJAAN = ['kasir', 'penaksir', 'kepala_toko'];
 const FILTERS = ['provinsi', 'kota', 'kecamatan', 'jenis_pekerjaan', 'cabang_toko', 'status_aktif'];
 const GROUPABLE = ['provinsi', 'kota', 'kecamatan', 'jenis_pekerjaan', 'cabang_toko'];
 
 const SPEC = {
   nip: { type: 'string', required: true, max: 32, pattern: /^[A-Za-z0-9.\-]+$/ },
   nama_lengkap: { type: 'string', required: true, max: 120 },
-  jenis_pekerjaan: { type: 'string', required: true, lower: true, enum: JENIS_PEKERJAAN },
+  jenis_pekerjaan: { type: 'string', required: true, max: 80 }, // jabatan: any value, as the imported data names it
   cabang_toko: { type: 'string', required: true, max: 120 },
   provinsi: { type: 'string', required: true, max: 80 },
   kota: { type: 'string', required: true, max: 80 },
@@ -44,10 +43,17 @@ function stats(query, actor) {
   const extra = actor.cabang ? [['cabang_toko = :actor_cabang', { actor_cabang: actor.cabang }]] : [];
   const { where, params } = buildWhere(query, FILTERS, { extra });
   const rows = db().prepare(`
-    SELECT ${groupBy} AS key, COUNT(*) AS total, SUM(status_aktif) AS aktif,
-           SUM(jenis_pekerjaan='kasir') AS kasir, SUM(jenis_pekerjaan='penaksir') AS penaksir,
-           SUM(jenis_pekerjaan='kepala_toko') AS kepala_toko
+    SELECT ${groupBy} AS key, COUNT(*) AS total, SUM(status_aktif) AS aktif
     FROM frontoffice_employees ${where} GROUP BY ${groupBy} ORDER BY total DESC, key`).all(params);
+  // Jabatan breakdown per group, using whatever jabatan values the data holds.
+  if (groupBy !== 'jenis_pekerjaan') {
+    const byKey = new Map(rows.map((r) => [r.key, (r.per_jenis_pekerjaan = {})]));
+    for (const r of db().prepare(`
+      SELECT ${groupBy} AS key, jenis_pekerjaan AS jenis, COUNT(*) AS n
+      FROM frontoffice_employees ${where} GROUP BY ${groupBy}, jenis_pekerjaan ORDER BY n DESC, jenis`).all(params)) {
+      byKey.get(r.key)[r.jenis] = r.n;
+    }
+  }
   return { group_by: groupBy, data: rows };
 }
 

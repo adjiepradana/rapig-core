@@ -7,14 +7,13 @@ import {
   HttpError, validate, pagination, buildWhere, parseId, isUniqueViolation, notFound, forbidden, nowIso,
 } from './common.js';
 
-export const DIVISI = ['HRD', 'FINANCE', 'AUDIT', 'IT', 'LEGAL'];
 const FILTERS = ['divisi', 'asal_kota_kabupaten'];
 const GROUPABLE = ['divisi', 'asal_kota_kabupaten'];
 
 const SPEC = {
   nip: { type: 'string', required: true, max: 32, pattern: /^[A-Za-z0-9.\-]+$/ },
   nama_lengkap: { type: 'string', required: true, max: 120 },
-  divisi: { type: 'string', required: true, upper: true, enum: DIVISI },
+  divisi: { type: 'string', required: true, max: 80 }, // any value, as the imported data names it
   asal_kota_kabupaten: { type: 'string', required: true, max: 120 },
   data_sensitif: { type: 'object', maxBytes: 4096 },
 };

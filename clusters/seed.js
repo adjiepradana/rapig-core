@@ -3,7 +3,6 @@
 import { getDb, withTransaction } from './dbManager.js';
 import { encrypt, encryptJson, blindIndex, PURPOSE } from './cryptoVault.js';
 import { appendAudit, maskPhone } from './handlers/transactionRepo.js';
-import { DIVISI } from './handlers/backofficeRepo.js';
 
 function prng(seed) {
   let s = seed >>> 0;
@@ -27,6 +26,8 @@ const WILAYAH = [
 ];
 const FIRST = ['Andi', 'Budi', 'Citra', 'Dewi', 'Eko', 'Fitri', 'Gilang', 'Hendra', 'Indah', 'Joko', 'Kartika', 'Lestari', 'Made', 'Nur', 'Oki', 'Putri', 'Rizky', 'Sari', 'Teguh', 'Wahyu', 'Yuni', 'Agus', 'Bayu', 'Dian', 'Fajar', 'Ratna'];
 const LAST = ['Pratama', 'Saputra', 'Wijaya', 'Santoso', 'Hidayat', 'Lestari', 'Kusuma', 'Nugroho', 'Siregar', 'Hutapea', 'Wulandari', 'Permana', 'Setiawan', 'Rahmawati', 'Gunawan', 'Putra', 'Sitompul', 'Daeng', 'Ardiansyah'];
+// Demo values only: the API accepts any jabatan / divisi.
+const DIVISI = ['HRD', 'FINANCE', 'AUDIT', 'IT', 'LEGAL'];
 const ASAL = ['Kota Bandung', 'Kabupaten Bogor', 'Kota Depok', 'Kota Tangerang', 'Kabupaten Sleman', 'Kota Surabaya', 'Kabupaten Sidoarjo', 'Kota Medan', 'Kabupaten Garut', 'Kota Padang', 'Kota Palembang', 'Kabupaten Banyumas'];
 
 export function seedDemoData() {

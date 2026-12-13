@@ -109,8 +109,6 @@ export function runImport(buffer, { commit = false, actor, requestId = null, map
         if (outcome !== 'inserted') continue;
         for (const name of CATEGORIES[item.cluster]) {
           let value = String(item.body[name] ?? '').trim().replace(/\s+/g, ' ');
-          if (name === 'jenis_pekerjaan') value = value.toLowerCase();
-          if (name === 'divisi') value = value.toUpperCase();
           if (!value) continue;
           const bucket = (tally.categories[name] ??= new Map());
           bucket.set(value, (bucket.get(value) ?? 0) + 1);

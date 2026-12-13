@@ -69,7 +69,7 @@ const SCHEMAS = {
       id              INTEGER PRIMARY KEY,
       nip             TEXT NOT NULL UNIQUE,
       nama_lengkap    TEXT NOT NULL,
-      jenis_pekerjaan TEXT NOT NULL CHECK (jenis_pekerjaan IN ('kasir','penaksir','kepala_toko')),
+      jenis_pekerjaan TEXT NOT NULL,             -- free text: follows the imported data
       cabang_toko     TEXT NOT NULL,
       provinsi        TEXT NOT NULL,
       kota            TEXT NOT NULL,
@@ -87,7 +87,7 @@ const SCHEMAS = {
       id                  INTEGER PRIMARY KEY,
       nip                 TEXT NOT NULL UNIQUE,
       nama_lengkap        TEXT NOT NULL,
-      divisi              TEXT NOT NULL CHECK (divisi IN ('HRD','FINANCE','AUDIT','IT','LEGAL')),
+      divisi              TEXT NOT NULL,         -- free text: follows the imported data
       asal_kota_kabupaten TEXT NOT NULL,
       data_sensitif_enc   TEXT,                  -- AES-256-GCM(JSON)
       created_at          TEXT NOT NULL DEFAULT ${NOW},
@@ -168,6 +168,8 @@ export function getDb(name) {
     PRAGMA cache_size = -8192;      -- 8 MB (default 2 MB); kept small, the pod has 512 MB for all processes
     PRAGMA mmap_size = 268435456;
   `);
+  if (name === 'frontoffice') dropFixedValues(db, 'frontoffice_employees', 'jenis_pekerjaan');
+  if (name === 'backoffice') dropFixedValues(db, 'backoffice_employees', 'divisi');
   db.exec(SCHEMAS[name]);
   // Columns added after the first release.
   if (name === 'control') addColumn(db, 'admin_users', 'session_version INTEGER NOT NULL DEFAULT 0');
@@ -186,6 +188,29 @@ export function getDb(name) {
   }
   handles.set(name, db);
   return db;
+}
+
+/**
+ * The first release limited jabatan / divisi to a fixed list (CHECK ... IN (...)). SQLite cannot drop a
+ * CHECK, so an old table is renamed away, recreated from the current schema, and its rows copied back.
+ */
+function dropFixedValues(db, table, column) {
+  const old = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)?.sql;
+  if (!old || !new RegExp(`CHECK\\s*\\(\\s*${column}\\s+IN`, 'i').test(old)) return;
+  const columns = db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all().map((c) => c.name).join(', ');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`ALTER TABLE ${table} RENAME TO ${table}_old`);
+    for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(`${table}_old`)) {
+      db.exec(`DROP INDEX ${name}`);
+    }
+    db.exec(SCHEMAS[table.startsWith('front') ? 'frontoffice' : 'backoffice']);
+    db.exec(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM ${table}_old; DROP TABLE ${table}_old;`);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 function addColumn(db, table, definition) {
