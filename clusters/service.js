@@ -12,6 +12,7 @@ import * as backoffice from './handlers/backofficeRepo.js';
 import * as transactions from './handlers/transactionRepo.js';
 import { runImport } from './import/importer.js';
 import { exportData } from './import/exporter.js';
+import { clearData } from './clear.js';
 import * as nasabah from './handlers/nasabahRepo.js';
 
 const HOST = process.env.CLUSTER_HOST || '127.0.0.1';
@@ -113,6 +114,14 @@ const server = http.createServer(async (req, res) => {
       if (rest.join('/') === 'analytics/summary' && req.method === 'GET') return send(res, 200, analyticsSummary(), startedAt);
       if (rest.join('/') === 'export' && req.method === 'GET') {
         return send(res, 200, exportData(url.searchParams.get('dataset'), { sensitive: url.searchParams.get('sensitive') === '1' }), startedAt);
+      }
+      if (rest.join('/') === 'clear' && req.method === 'POST') {
+        return send(res, 200, clearData(url.searchParams.get('dataset'), {
+          dryRun: url.searchParams.get('dry') === '1',
+          backup: url.searchParams.get('backup') !== '0',
+          actor: actorFrom(req),
+          requestId: req.headers['x-request-id'] || `clear-${Date.now()}`,
+        }), startedAt);
       }
       if (rest.join('/') === 'import' && req.method === 'POST') {
         const buffer = await readRaw(req, MAX_IMPORT_BYTES);

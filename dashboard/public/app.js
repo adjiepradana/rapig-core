@@ -655,6 +655,34 @@ function bindExport() {
   });
 }
 
+let refreshClear = async () => {};
+function bindClear() {
+  const form = $('#clear-form');
+  const info = $('#clear-info');
+  const { dataset, confirm: confirmInput } = form.elements;
+  const refresh = refreshClear = async () => {
+    confirmInput.placeholder = `Ketik: HAPUS ${dataset.value.toUpperCase()}`;
+    info.textContent = '';
+    try {
+      const { deleted } = await api('GET', `/api/data-clear?dataset=${dataset.value}`);
+      info.textContent = `Akan dihapus: ${Object.entries(deleted).map(([t, n]) => `${fmtNum(n)} ${t}`).join(', ')}.`;
+    } catch { /* the count is only a hint */ }
+  };
+  dataset.addEventListener('change', refresh);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = form.elements;
+    if (!window.confirm(`Hapus ${dataset.selectedOptions[0].textContent.toLowerCase()}? ${info.textContent} Tindakan ini tidak bisa dibatalkan.`)) return;
+    try {
+      const r = await api('POST', '/api/data-clear', { dataset: dataset.value, password: f.password.value, confirm: f.confirm.value, backup: f.backup.checked });
+      toast(`Data dihapus${r.backup ? `; cadangan di ${r.backup}` : ''}`);
+      form.reset();
+      refresh();
+    } catch (err) { fail(err); }
+    f.password.value = '';
+  });
+}
+
 function bindImport() {
   const form = $('#import-form');
   const commit = $('#import-commit');
@@ -799,7 +827,7 @@ const fail = (err) => toast(err.message, true);
 const loaders = {
   overview: async () => {}, policies: () => loadPolicies(true), frontoffice: loadFrontoffice, backoffice: loadBackoffice,
   transactions: loadTransactions, wilayah: async () => { if (latestAnalytics) renderAnalytics(latestAnalytics); else renderAnalytics(await api('GET', '/api/analytics')); },
-  import: async () => {}, nasabah: loadNasabah, access: loadAccess, logs: async () => { renderLive(); await loadAudit(); },
+  import: async () => { await refreshClear(); }, nasabah: loadNasabah, access: loadAccess, logs: async () => { renderLive(); await loadAudit(); },
 };
 
 function showTab(name) {
@@ -813,6 +841,7 @@ function showTab(name) {
 function bindForms() {
   bindImport();
   bindExport();
+  bindClear();
   $('#ns-filters').addEventListener('submit', (e) => { e.preventDefault(); nsState.filters = formObj(e.target); nsState.offset = 0; loadNasabah().catch(fail); });
   $('#ns-group').addEventListener('change', () => loadNasabah().catch(fail));
   $('#ns-import').addEventListener('click', () => showTab('import'));

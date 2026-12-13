@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { mkdtempSync, rmSync, copyFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac, createHash, randomBytes } from 'node:crypto';
@@ -19,7 +19,7 @@ writeFileSync(join(cfg, 'policies.json'), JSON.stringify(pol));
 
 const GW_PORT = 18000 + Math.floor(Math.random() * 1000);
 const G = `http://127.0.0.1:${GW_PORT}`;
-let proc, creds;
+let proc, creds, adminToken;
 
 before(async () => {
   proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'main.js'], {
@@ -120,6 +120,7 @@ test('admin login: wrong password 401, per-username throttle kicks in, correct p
   assert.equal(good.status, 200);
   const { access_token } = await good.json();
   assert.ok(access_token);
+  adminToken = access_token; // later tests reuse it: the per-username throttle is exhausted below
   let limited = 0;
   for (let i = 0; i < 30; i++) { const r = await login('wrong'); if (r.status === 429) limited++; else assert.equal(r.status, 401); }
   assert.ok(limited > 0, 'rotating source IPs must not bypass the per-username limit');
@@ -152,4 +153,54 @@ test('dashboard assets: compressed, ETag/304, immutable versioned URLs', async (
   assert.match(https.headers.get('strict-transport-security') ?? '', /max-age=31536000/);
   const gw = await fetch(`${G}/health`, { headers: { 'x-forwarded-proto': 'https' } });
   assert.match(gw.headers.get('strict-transport-security') ?? '', /max-age=31536000/);
+});
+
+test('data clearing: needs the admin password and the typed confirmation, keeps the audit chain, never reachable via gateway', async () => {
+  const D = `http://127.0.0.1:${GW_PORT + 1000}`;
+  const login = await fetch(`${D}/api/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'rapig-core-dashboard' },
+    body: JSON.stringify({ username: 'admin', password: 'e2e-Password-123' }),
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const dash = (method, path, body) => fetch(D + path, {
+    method, headers: { cookie, 'content-type': 'application/json', 'x-requested-with': 'rapig-core-dashboard' }, body: body ? JSON.stringify(body) : undefined,
+  });
+
+  const k = creds.demoBranchKey;
+  const mk = await signed('POST', '/api/nasabah', { nama_user: 'Hapus Saya', no_telepon: '081299990001', provinsi: 'P', kota_kabupaten: 'K', kecamatan: 'C' }, k);
+  assert.equal(mk.status, 201);
+  const uid = (await mk.json()).data.id;
+  assert.equal((await signed('POST', '/api/transactions/records', { user_id: uid, jenis_aktivitas: 'BELI_EMAS', gramasi: 1, nominal: 1000000 }, k)).status, 201);
+
+  const preview = await (await dash('GET', '/api/data-clear?dataset=nasabah')).json();
+  assert.ok(preview.dryRun && preview.deleted.transaction_users >= 1 && preview.deleted.gold_transactions >= 2);
+
+  // wrong password, then right password with wrong confirmation: nothing is deleted
+  assert.equal((await dash('POST', '/api/data-clear', { dataset: 'nasabah', password: 'salah-salah', confirm: 'HAPUS NASABAH' })).status, 403);
+  assert.equal((await dash('POST', '/api/data-clear', { dataset: 'nasabah', password: 'e2e-Password-123', confirm: 'hapus' })).status, 403);
+  assert.ok((await (await signed('GET', '/api/nasabah', undefined, k)).json()).total >= 1, 'still there after refused attempts');
+
+  // the public gateway has no such route
+  assert.equal(await code(await signed('POST', '/api/transactions/clear', {}, k)), 'NOT_FOUND');
+  assert.equal((await fetch(`${G}/api/clear`, { method: 'POST' })).status, 404);
+
+  const done = await dash('POST', '/api/data-clear', { dataset: 'nasabah', password: 'e2e-Password-123', confirm: 'HAPUS NASABAH', backup: true });
+  assert.equal(done.status, 200);
+  const out = await done.json();
+  assert.ok(out.deleted.transaction_users >= 1 && out.backup);
+  assert.ok(existsSync(join(out.backup, 'transactions.db')), 'a backup copy was written first');
+
+  assert.equal((await (await signed('GET', '/api/nasabah', undefined, k)).json()).total, 0);
+  const stats = await (await signed('GET', '/api/transactions/stats', undefined, k)).json();
+  assert.deepEqual(stats.byAktivitas, [], 'rollups were reset too');
+
+  // the ledger is still append-only afterwards, and the audit chain still verifies and records the deletion
+  const reg = await signed('POST', '/api/nasabah', { nama_user: 'Baru', no_telepon: '081299990002', provinsi: 'P', kota_kabupaten: 'K', kecamatan: 'C' }, k);
+  assert.equal(reg.status, 201);
+  const jwt = adminToken;
+  const verify = await fetch(`${G}/api/transactions/audit/verify`, { headers: { authorization: `Bearer ${jwt}`, 'x-timestamp': String(Date.now()), 'x-nonce': randomBytes(16).toString('base64url') } });
+  assert.equal((await verify.json()).valid, true);
+  const audit = await fetch(`${G}/api/transactions/audit?limit=50`, { headers: { authorization: `Bearer ${jwt}`, 'x-timestamp': String(Date.now()), 'x-nonce': randomBytes(16).toString('base64url') } });
+  assert.ok((await audit.json()).data.some((r) => r.action === 'DATA_CLEAR'));
 });

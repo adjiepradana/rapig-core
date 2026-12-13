@@ -34,6 +34,7 @@ const CSRF_HEADER = 'x-requested-with';
 const STATIC = {
   '/': 'index.html', '/index.html': 'index.html', '/style.css': 'style.css', '/app.js': 'app.js', '/fonts/fa-menu.woff2': 'fonts/fa-menu.woff2',
 };
+const CLEAR_DATASETS = ['frontoffice', 'backoffice', 'nasabah', 'semua']; // keep in sync with clusters/clear.js
 const ASSETS = loadAssets(PUBLIC_DIR, STATIC);
 const CSP = "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
 const secrets = getSecrets();
@@ -286,6 +287,32 @@ async function api(req, res, path, query, user) {
       adminAudit({ actor: user.sub, ip: clientIp(req), action: `USER_${c.toUpperCase()}`, detail: { id: Number(b) } });
       return sendJson(res, 200, { ok: true });
     }
+  }
+
+  // Delete data. Always re-checks the signed-in admin's password and a typed confirmation; never exposed by the gateway.
+  if (a === 'data-clear' && !b) {
+    const dataset = query.get('dataset') ?? '';
+    if (!CLEAR_DATASETS.includes(dataset) && M === 'GET') throw new ApiError(422, `dataset harus salah satu dari ${CLEAR_DATASETS.join(', ')}`);
+    if (M === 'GET') { // how many rows would go
+      return sendJson(res, 200, await clusterFetch('POST', `/internal/clear?${new URLSearchParams({ dataset, dry: 1 })}`, { actor: user.sub }));
+    }
+    if (M !== 'POST') throw new ApiError(405, 'method not allowed');
+    if (user.role !== 'admin') throw new ApiError(403, 'hanya admin yang boleh menghapus data');
+    const body = await readJson(req, 4096);
+    if (!CLEAR_DATASETS.includes(body.dataset)) throw new ApiError(422, `dataset harus salah satu dari ${CLEAR_DATASETS.join(', ')}`);
+    if (!loginLimiter.hit(`clear:${user.sub}`, { windowMs: 60_000, max: 5 }).allowed) throw new ApiError(429, 'terlalu banyak percobaan, tunggu semenit');
+    const me = getDb('control').prepare('SELECT password_hash FROM admin_users WHERE username = ? AND disabled = 0').get(user.sub);
+    const passwordOk = await verifyPasswordAsync(String(body.password ?? ''), me?.password_hash);
+    const confirmOk = body.confirm === `HAPUS ${String(body.dataset).toUpperCase()}`;
+    if (!passwordOk || !confirmOk) {
+      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR_DENIED', detail: { dataset: body.dataset, reason: passwordOk ? 'confirmation' : 'password' } });
+      throw new ApiError(403, passwordOk ? `ketik persis "HAPUS ${String(body.dataset).toUpperCase()}" untuk mengonfirmasi` : 'password salah');
+    }
+    const backup = body.backup !== false;
+    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR_START', detail: { dataset: body.dataset, backup } });
+    const out = await clusterFetch('POST', `/internal/clear?${new URLSearchParams({ dataset: body.dataset, backup: backup ? 1 : 0 })}`, { actor: user.sub, timeoutMs: 300_000 });
+    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR', detail: { dataset: body.dataset, deleted: out.deleted, backup: out.backup } });
+    return sendJson(res, 200, out);
   }
 
   // Download: ?dataset=frontoffice|backoffice|nasabah|transaksi|semua&format=csv|json[&sensitive=1]

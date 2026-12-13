@@ -250,6 +250,23 @@
           </form>
           <p class="muted">Tanpa data sensitif, nomor telepon disamarkan sehingga berkas tidak bisa diimpor kembali. Centang untuk backup atau pindah database.</p>
         </div>
+        <div class="card danger-zone">
+          <h3>Hapus data</h3>
+          <form id="clear-form" class="filters">
+            <select name="dataset">
+              <option value="nasabah">Nasabah beserta seluruh transaksinya</option>
+              <option value="frontoffice">Karyawan frontoffice</option>
+              <option value="backoffice">Karyawan backoffice</option>
+              <option value="semua">Semua data di atas</option>
+            </select>
+            <label class="check"><input type="checkbox" name="backup" checked> Simpan cadangan dulu</label>
+            <input name="password" type="password" autocomplete="current-password" placeholder="Password Anda" required>
+            <input name="confirm" autocomplete="off" spellcheck="false" placeholder="Ketik: HAPUS NASABAH" required>
+            <button class="btn danger">Hapus data</button>
+          </form>
+          <p class="muted" id="clear-info"></p>
+          <p class="muted">Tidak bisa dibatalkan. Audit trail transaksi sengaja <strong>tidak</strong> ikut dihapus (isinya hash, bukan data pribadi) dan mencatat penghapusan ini. Akun admin, API key, dan kebijakan tidak terpengaruh. Cadangan disimpan terenkripsi di <code>cadangan/</code> pada folder data dan harus Anda hapus sendiri bila ingin data benar-benar hilang.</p>
+        </div>
         <div class="card">
           <h3>Import dari file</h3>
           <form id="import-form" class="filters">

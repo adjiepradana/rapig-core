@@ -10,7 +10,7 @@ Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan *
 - **[Panduan penggunaan API Gateway](#panduan-penggunaan-api-gateway)**: langkah cepat, autentikasi, tanda tangan HMAC, referensi endpoint, error dan batas
 - **[Memasukkan data dari aplikasi lain](#memasukkan-data-dari-aplikasi-lain)**: push lewat API, tarik dari API, impor berkas
 - **[Memakai API rapig-core dari aplikasi lain](#memakai-api-rapig-core-dari-aplikasi-lain)**: daftar periksa, pola pemakaian, pemecahan masalah
-- [Import & export database](#import--export-database) · [API Nasabah](#api-nasabah) · [Keamanan akses](#keamanan-akses) · [Keamanan data](#keamanan-data)
+- [Import & export database](#import--export-database) · [Menghapus data](#menghapus-data) · [API Nasabah](#api-nasabah) · [Keamanan akses](#keamanan-akses) · [Keamanan data](#keamanan-data)
 
 ## Alur kerja
 
@@ -354,6 +354,21 @@ Alias `/api/nasabah` mengikuti kebijakan dan scope klaster `transactions` (API k
 - Bila data punya kolom `jabatan`, `pekerjaan`, atau `divisi`, tambahkan kolom `klaster` bernilai `transaksi` agar baris tidak dianggap karyawan.
 
 Contoh klien siap pakai: [`scripts/nasabah-client.js`](scripts/nasabah-client.js). Berkas besar (CSV/JSON/SQLite) lebih mudah lewat menu **Data**.
+
+### Menghapus data
+
+Dashboard → menu **Data** → kartu **Hapus data**. Pilihan: nasabah (beserta seluruh transaksinya), karyawan frontoffice, karyawan backoffice, atau semuanya.
+
+Pengamannya berlapis:
+
+1. **Password Anda** diminta ulang, walau sudah login. Salah password → ditolak dan tercatat (`DATA_CLEAR_DENIED`). Maks. 5 percobaan per menit.
+2. **Ketik konfirmasi** persis, mis. `HAPUS NASABAH`, dan setujui dialog yang menampilkan jumlah baris yang akan hilang.
+3. **Cadangan dulu** (bawaan aktif): salinan database ditulis ke `<folder data>/cadangan/<waktu>/`, tetap terenkripsi dengan master key (mode 600). Hapus folder itu sendiri bila datanya memang harus hilang total.
+4. Hanya **admin** lewat dashboard. Gateway publik tidak punya rute penghapusan sama sekali, jadi API key dan JWT tidak bisa menghapus data.
+
+Yang **tidak** ikut terhapus: audit trail transaksi (isinya hash, bukan data pribadi; rantainya tetap valid dan mencatat `DATA_CLEAR`), akun admin, API key, dan kebijakan. Ledger tetap append-only setelahnya. Penghapusan nasabah berjalan dalam satu transaksi, jadi bila gagal semuanya dikembalikan. ID nasabah dan transaksi dimulai lagi dari 1 setelah database kosong. Pada 200 ribu nasabah dan 1 juta transaksi, penghapusan dengan cadangan memakan ±3 detik (data engine tidak melayani request lain selama itu).
+
+Log dashboard mencatat `DATA_CLEAR_START`, `DATA_CLEAR`, dan jumlah baris yang dihapus.
 
 ## Memasukkan data dari aplikasi lain
 
