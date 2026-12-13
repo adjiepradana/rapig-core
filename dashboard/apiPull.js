@@ -135,6 +135,7 @@ export async function pullApi({ url, headers, path = '', pageParam = '' }) {
   const records = [];
   let budget = MAX_IMPORT_BYTES;
   let previous = null;
+  let prevOffset = -1;
   for (let pages = 1; ; pages++) {
     const res = await get(next, sent, signal, budget);
     budget -= res.body.length;
@@ -156,10 +157,20 @@ export async function pullApi({ url, headers, path = '', pageParam = '' }) {
     for (const record of list) records.push(record);
 
     const link = pageParam ? null : nextLink(res.headers, doc);
-    if (!pageParam && !link) return done(records, pages, source);
+    const hasOffsetNext = !pageParam && !link && typeof doc?.total === 'number' && typeof doc?.offset === 'number'
+      && list.length > 0 && doc.offset > prevOffset && doc.offset + list.length < doc.total;
+    if (!pageParam && !link && !hasOffsetNext) return done(records, pages, source);
     if (pages >= MAX_PAGES) throw new PullError(`lebih dari ${MAX_PAGES} halaman; perbesar jumlah data per halaman`);
     if (pageParam) next.searchParams.set(pageParam, ++page);
-    else {
+    else if (hasOffsetNext) {
+      prevOffset = doc.offset;
+      const url2 = new URL(next.href);
+      url2.searchParams.set('offset', String(doc.offset + list.length));
+      if (!url2.searchParams.has('limit') && typeof doc.limit === 'number' && doc.limit > 0) {
+        url2.searchParams.set('limit', String(doc.limit));
+      }
+      next = url2;
+    } else {
       const url2 = parseUrl(link, next);
       if (url2.origin !== origin) throw new PullError('halaman berikutnya menunjuk ke server lain; ditolak');
       if (url2.href === next.href) throw new PullError('API menunjuk ke halaman yang sama terus-menerus');

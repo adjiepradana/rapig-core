@@ -5,8 +5,12 @@ const COLUMNS = {
   nama: ['nama', 'nama_lengkap', 'nama_user', 'nama_nasabah', 'nama_karyawan', 'name', 'pelanggan', 'nama_pelanggan', 'full_name'],
   jenis_pekerjaan: ['jenis_pekerjaan'],
   divisi: ['divisi', 'departemen', 'department'],
-  jabatan: ['jabatan', 'posisi', 'pekerjaan', 'bagian'],
+  sub_divisi: ['sub_divisi', 'subdivisi'],
+  jabatan: ['jabatan', 'posisi', 'pekerjaan', 'bagian', 'posisi_jabatan'],
+  kategori_jabatan: ['kategori_jabatan'],
   cabang_toko: ['cabang_toko', 'cabang', 'toko', 'outlet', 'branch'],
+  perusahaan: ['perusahaan', 'company'],
+  updated_at: ['updated_at'],
   provinsi: ['provinsi', 'propinsi', 'province'],
   kota: ['kota', 'kabupaten', 'kota_kabupaten', 'kabupaten_kota', 'kota_kab', 'kab_kota', 'city'],
   asal: ['asal_kota_kabupaten', 'asal_kota', 'asal_daerah', 'asal'],
@@ -113,17 +117,32 @@ function normalize(record) {
   return f;
 }
 
+const HQ_BRANCHES = new Set([
+  'finance', 'hrga', 'operational', 'marketing & creative', 'rci',
+  'gudang citra', 'host live', 'produksi lm', 'top level management', 'pengawas project',
+]);
+const STORE_SUB_DIVISI = new Set([
+  'frontliner', 'security', 'satpam', 'komandan security', 'koordinator la', 'leader area',
+]);
+
 /**
  * Returns { cluster, body, waktu? } or { error }.
  * Order: explicit "klaster" column -> employee columns -> transaction fields.
  * Jabatan / divisi values are free text and stored as written, so the cluster of an employee row
  * comes from its columns: a branch (cabang / kecamatan) means frontoffice, otherwise backoffice.
+ * External employee APIs that put both branch and HQ units in `cabang` are split using HQ unit
+ * names and store-floor `sub_divisi` values.
  */
 export function classify(record) {
   const f = normalize(record);
   const atBranch = Boolean(f.cabang_toko || f.kecamatan);
-  const isFront = Boolean(f.jenis_pekerjaan || (f.jabatan && !f.divisi && atBranch));
-  const isBack = Boolean(f.divisi || (f.jabatan && !f.jenis_pekerjaan && !atBranch && (f.asal || f.kota)));
+  const hasExternalMeta = Boolean(f.perusahaan || f.sub_divisi || f.kategori_jabatan || Object.keys(record).some((c) => key(c) === 'posisi_jabatan'));
+  const cabangLower = (f.cabang_toko ?? '').trim().toLowerCase();
+  const subLower = (f.sub_divisi ?? '').trim().toLowerCase();
+  const externalSplit = hasExternalMeta && atBranch && !f.jenis_pekerjaan && !f.divisi;
+  const externalFront = externalSplit && !HQ_BRANCHES.has(cabangLower) && (!subLower || STORE_SUB_DIVISI.has(subLower));
+  const isFront = externalSplit ? externalFront : Boolean(f.jenis_pekerjaan || ((f.jabatan || f.kategori_jabatan) && !f.divisi && atBranch));
+  const isBack = externalSplit ? !externalFront : Boolean(f.divisi || (f.sub_divisi && !atBranch) || ((f.jabatan || f.kategori_jabatan) && !f.jenis_pekerjaan && !atBranch && (f.asal || f.kota)));
   const isTx = Boolean(f.jenis_aktivitas || f.gramasi || (f.no_telepon && !f.nip));
 
   let cluster = f.klaster ? { frontoffice: 'frontoffice', backoffice: 'backoffice', transactions: 'transactions', transaksi: 'transactions' }[key(f.klaster)] : null;
@@ -137,24 +156,30 @@ export function classify(record) {
   }
 
   if (cluster === 'frontoffice') {
-    const jenis = f.jenis_pekerjaan ?? f.jabatan;
+    const jenis = f.jenis_pekerjaan ?? f.jabatan ?? f.kategori_jabatan;
     return {
       cluster,
       body: {
         nip: f.nip, nama_lengkap: f.nama, jenis_pekerjaan: jenis,
-        cabang_toko: f.cabang_toko, provinsi: f.provinsi, kota: f.kota, kecamatan: f.kecamatan,
+        cabang_toko: f.cabang_toko,
+        perusahaan: f.perusahaan, sub_divisi: f.sub_divisi, kategori_jabatan: f.kategori_jabatan,
+        provinsi: f.provinsi ?? (hasExternalMeta ? 'Tidak diketahui' : undefined),
+        kota: f.kota ?? (hasExternalMeta ? 'Tidak diketahui' : undefined),
+        kecamatan: f.kecamatan ?? (hasExternalMeta ? 'Tidak diketahui' : undefined),
         status_aktif: f.status_aktif && (STATUS_ALIAS[key(f.status_aktif)] ?? f.status_aktif),
       },
     };
   }
   if (cluster === 'backoffice') {
-    const divisi = f.divisi ?? f.jabatan;
+    const divisi = f.divisi ?? f.sub_divisi ?? f.cabang_toko ?? f.jabatan ?? f.kategori_jabatan;
     const secret = Object.fromEntries(SENSITIVE.filter((k) => f[k]).map((k) => [k, f[k]]));
     return {
       cluster,
       body: {
         nip: f.nip, nama_lengkap: f.nama, divisi,
-        asal_kota_kabupaten: f.asal ?? f.kota,
+        asal_kota_kabupaten: f.asal ?? f.kota ?? (hasExternalMeta ? 'Tidak diketahui' : undefined),
+        perusahaan: f.perusahaan,
+        jabatan: f.jabatan ?? f.kategori_jabatan ?? f.jenis_pekerjaan,
         data_sensitif: Object.keys(secret).length ? secret : undefined,
       },
     };

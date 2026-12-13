@@ -17,11 +17,13 @@ const DATASETS = {
   frontoffice: () => getDb('frontoffice').prepare('SELECT * FROM frontoffice_employees ORDER BY id').all()
     .map((r) => ({
       klaster: 'frontoffice', nip: r.nip, nama: r.nama_lengkap, jabatan: r.jenis_pekerjaan, cabang: r.cabang_toko,
+      perusahaan: r.perusahaan ?? '', sub_divisi: r.sub_divisi ?? '', kategori_jabatan: r.kategori_jabatan ?? '',
       provinsi: r.provinsi, kota: r.kota, kecamatan: r.kecamatan, status: r.status_aktif ? 'aktif' : 'nonaktif',
     })),
   backoffice: (sensitive) => getDb('backoffice').prepare('SELECT * FROM backoffice_employees ORDER BY id').all()
     .map((r) => ({
       klaster: 'backoffice', nip: r.nip, nama: r.nama_lengkap, divisi: r.divisi, asal_kota: r.asal_kota_kabupaten,
+      perusahaan: r.perusahaan ?? '', jabatan: r.jabatan ?? '',
       ...(sensitive && r.data_sensitif_enc ? decryptJson(r.data_sensitif_enc, PURPOSE.BACKOFFICE_PII) : {}),
     })),
   nasabah: (sensitive) => getDb('transactions').prepare('SELECT * FROM transaction_users ORDER BY id').all()

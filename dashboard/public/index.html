@@ -100,6 +100,8 @@
           <input name="q" placeholder="Cari nama / NIP">
           <input name="jenis_pekerjaan" placeholder="Jabatan" list="dl-jabatan">
           <input name="cabang_toko" placeholder="Cabang toko" list="dl-cabang">
+          <input name="perusahaan" placeholder="Perusahaan">
+          <input name="sub_divisi" placeholder="Sub divisi">
           <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
           <input name="kota" placeholder="Kota">
           <input name="kecamatan" placeholder="Kecamatan">
@@ -110,7 +112,7 @@
           <div class="card"><div class="table-wrap"><table id="fo-table"></table></div><div class="pager" id="fo-pager"></div></div>
           <div class="card">
             <div class="row-between"><h3>Rekap</h3>
-              <select id="fo-group"><option value="provinsi">per provinsi</option><option value="kota">per kota</option><option value="kecamatan">per kecamatan</option><option value="cabang_toko">per cabang</option><option value="jenis_pekerjaan">per jabatan</option></select>
+              <select id="fo-group"><option value="provinsi">per provinsi</option><option value="kota">per kota</option><option value="kecamatan">per kecamatan</option><option value="cabang_toko">per cabang</option><option value="jenis_pekerjaan">per jabatan</option><option value="perusahaan">per perusahaan</option><option value="sub_divisi">per sub divisi</option><option value="kategori_jabatan">per kategori jabatan</option></select>
             </div>
             <div id="fo-stats" class="bars"></div>
           </div>
@@ -136,6 +138,8 @@
         <form class="card filters" id="bo-filters">
           <input name="q" placeholder="Cari nama / NIP">
           <input name="divisi" placeholder="Divisi" list="dl-divisi">
+          <input name="jabatan" placeholder="Jabatan">
+          <input name="perusahaan" placeholder="Perusahaan">
           <input name="asal_kota_kabupaten" placeholder="Asal kota / kabupaten">
           <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan data sensitif (didekripsi)</label>
           <button class="btn primary">Terapkan</button>
@@ -144,7 +148,7 @@
           <div class="card"><div class="table-wrap"><table id="bo-table"></table></div><div class="pager" id="bo-pager"></div></div>
           <div class="card">
             <div class="row-between"><h3>Rekap</h3>
-              <select id="bo-group"><option value="divisi">per divisi</option><option value="asal_kota_kabupaten">per asal kota/kabupaten</option></select>
+              <select id="bo-group"><option value="divisi">per divisi</option><option value="jabatan">per jabatan</option><option value="perusahaan">per perusahaan</option><option value="asal_kota_kabupaten">per asal kota/kabupaten</option></select>
             </div>
             <div id="bo-stats" class="bars"></div>
           </div>
@@ -285,7 +289,7 @@
             <input name="pageParam" placeholder="Parameter halaman, mis. page (opsional)">
             <button class="btn primary">Tarik &amp; pratinjau</button>
           </form>
-          <p class="muted">Hanya GET. Token tidak disimpan. Halaman berikutnya diikuti otomatis bila API memberi tautan <code>next</code>. Pratinjau berlaku 15 menit.</p>
+          <p class="muted">Hanya GET. Token tidak disimpan. Halaman berikutnya diikuti otomatis bila API memberi tautan <code>next</code> atau pagination <code>offset</code>/<code>total</code>. Pratinjau berlaku 15 menit.</p>
         </div>
         <div class="card">
           <label>Pemetaan kolom (opsional, berlaku untuk file dan API), satu per baris: <code>kolom_sumber = kolom_tujuan</code>
@@ -301,8 +305,8 @@
         </div>
         <details class="card">
           <summary>Kolom yang dikenali</summary>
-          <p><strong>Frontoffice</strong> (karyawan cabang; jabatan bebas, disimpan sesuai data): <code>nip, nama, jabatan, cabang, provinsi, kota, kecamatan, status</code></p>
-          <p><strong>Backoffice</strong> (kantor pusat, tanpa cabang; divisi bebas, disimpan sesuai data): <code>nip, nama, divisi, asal_kota</code>; sensitif (dienkripsi): <code>nik, alamat, no_rekening, npwp, gaji, no_telepon</code></p>
+          <p><strong>Frontoffice</strong> (karyawan cabang; jabatan bebas, disimpan sesuai data): <code>nip, nama, jabatan (posisi_jabatan), cabang, perusahaan, sub_divisi, kategori_jabatan, provinsi, kota, kecamatan, status</code></p>
+          <p><strong>Backoffice</strong> (kantor pusat / non-cabang; divisi bebas, disimpan sesuai data): <code>nip, nama, divisi, asal_kota, perusahaan, jabatan</code>; sensitif (dienkripsi): <code>nik, alamat, no_rekening, npwp, gaji, no_telepon</code></p>
           <p><strong>Transaksi</strong>: <code>nama, no_telepon, provinsi, kota, kecamatan, jenis_transaksi, gramasi, nominal, tanggal</code> (jual/beli wajib bertanggal)</p>
           <p><strong>Migrasi nasabah</strong>: <code>nama, no_telepon, kota, kecamatan</code>, opsional <code>provinsi, status_transaksi, pernah_jual, pernah_beli</code> (ya / tidak)</p>
           <p><strong>Kolom bebas nasabah</strong>: kolom lain pada baris transaksi/nasabah ikut disimpan (terenkripsi) dan tampil di menu Nasabah. Kolom pribadi (NIK, alamat, email, rekening, dan sejenisnya) hanya keluar di export dengan data sensitif.</p>
