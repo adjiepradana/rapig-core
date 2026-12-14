@@ -618,6 +618,8 @@ function renderImport(r) {
   $('#import-summary').textContent = `${r.committed ? 'Selesai diimpor' : 'Pratinjau (belum disimpan)'}: ${r.format.toUpperCase()}, ${fmtNum(r.totalRows)} baris, `
     + `${fmtNum(total)} ${r.committed ? 'tersimpan' : 'siap diimpor'}, ${fmtNum(r.unclassified)} tidak terkategori.`
     + (r.extraColumns.length ? ` Kolom tambahan nasabah: ${r.extraColumns.join(', ')}.` : '')
+    + (r.newTypes?.frontoffice.length ? ` Jabatan baru (frontoffice): ${r.newTypes.frontoffice.join(', ')}.` : '')
+    + (r.newTypes?.backoffice.length ? ` Divisi/jabatan baru (backoffice): ${r.newTypes.backoffice.join(', ')}.` : '')
     + (r.ignoredColumns.length ? ` Kolom diabaikan: ${r.ignoredColumns.join(', ')}.` : '');
   $('#import-clusters').replaceChildren(...CLUSTERS.map((c) => {
     const t = r.clusters[c];

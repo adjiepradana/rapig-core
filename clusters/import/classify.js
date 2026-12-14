@@ -106,6 +106,9 @@ export function parseWaktu(v) {
   return Number.isNaN(t.getTime()) || t.getTime() > Date.now() + 86_400_000 ? null : t.toISOString();
 }
 
+/** The stored spelling of a known type, so "KASIR" joins the existing "Kasir" instead of making a new type. */
+const canonical = (types, value) => (value === undefined ? value : types.get(typeKey(value)) ?? value.replace(/\s+/g, ' '));
+
 function normalize(record) {
   const f = {};
   for (const [column, raw] of Object.entries(record)) {
@@ -125,15 +128,20 @@ const STORE_SUB_DIVISI = new Set([
   'frontliner', 'security', 'satpam', 'komandan security', 'koordinator la', 'leader area',
 ]);
 
+/** Comparison key of a jabatan / divisi value: "Kepala  Toko", "kepala_toko" and "KEPALA TOKO" are the same type. */
+export const typeKey = (v) => key(v).replace(/_/g, ' ');
+
 /**
  * Returns { cluster, body, waktu? } or { error }.
  * Order: explicit "klaster" column -> employee columns -> transaction fields.
- * Jabatan / divisi values are free text and stored as written, so the cluster of an employee row
- * comes from its columns: a branch (cabang / kecamatan) means frontoffice, otherwise backoffice.
+ * known = { frontoffice: Map, backoffice: Map } of typeKey -> stored spelling of the jabatan / divisi
+ * types already in the data. A plain "jabatan" that matches one side's types goes to that side and
+ * takes its stored spelling; an unknown one is placed by its columns (a branch, cabang / kecamatan,
+ * means frontoffice, otherwise backoffice) and becomes a new type there.
  * External employee APIs that put both branch and HQ units in `cabang` are split using HQ unit
  * names and store-floor `sub_divisi` values.
  */
-export function classify(record) {
+export function classify(record, known = { frontoffice: new Map(), backoffice: new Map() }) {
   const f = normalize(record);
   const atBranch = Boolean(f.cabang_toko || f.kecamatan);
   const hasExternalMeta = Boolean(f.perusahaan || f.sub_divisi || f.kategori_jabatan || Object.keys(record).some((c) => key(c) === 'posisi_jabatan'));
@@ -141,8 +149,15 @@ export function classify(record) {
   const subLower = (f.sub_divisi ?? '').trim().toLowerCase();
   const externalSplit = hasExternalMeta && atBranch && !f.jenis_pekerjaan && !f.divisi;
   const externalFront = externalSplit && !HQ_BRANCHES.has(cabangLower) && (!subLower || STORE_SUB_DIVISI.has(subLower));
-  const isFront = externalSplit ? externalFront : Boolean(f.jenis_pekerjaan || ((f.jabatan || f.kategori_jabatan) && !f.divisi && atBranch));
-  const isBack = externalSplit ? !externalFront : Boolean(f.divisi || (f.sub_divisi && !atBranch) || ((f.jabatan || f.kategori_jabatan) && !f.jenis_pekerjaan && !atBranch && (f.asal || f.kota)));
+  const jabatan = f.jabatan ?? f.kategori_jabatan;
+  const jabatanKey = jabatan && typeKey(jabatan);
+  const knownFront = Boolean(jabatanKey && known.frontoffice.has(jabatanKey));
+  const knownBack = Boolean(jabatanKey && known.backoffice.has(jabatanKey));
+  const byColumns = knownFront === knownBack; // unknown jabatan, or a name used on both sides
+  const isFront = externalSplit ? externalFront
+    : Boolean(f.jenis_pekerjaan || (jabatan && !f.divisi && (byColumns ? atBranch : knownFront)));
+  const isBack = externalSplit ? !externalFront
+    : Boolean(f.divisi || (f.sub_divisi && !atBranch) || (jabatan && !f.jenis_pekerjaan && (byColumns ? !atBranch && (f.asal || f.kota) : knownBack)));
   const isTx = Boolean(f.jenis_aktivitas || f.gramasi || (f.no_telepon && !f.nip));
 
   let cluster = f.klaster ? { frontoffice: 'frontoffice', backoffice: 'backoffice', transactions: 'transactions', transaksi: 'transactions' }[key(f.klaster)] : null;
@@ -156,7 +171,7 @@ export function classify(record) {
   }
 
   if (cluster === 'frontoffice') {
-    const jenis = f.jenis_pekerjaan ?? f.jabatan ?? f.kategori_jabatan;
+    const jenis = canonical(known.frontoffice, f.jenis_pekerjaan ?? f.jabatan ?? f.kategori_jabatan);
     return {
       cluster,
       body: {
@@ -171,7 +186,7 @@ export function classify(record) {
     };
   }
   if (cluster === 'backoffice') {
-    const divisi = f.divisi ?? f.sub_divisi ?? f.cabang_toko ?? f.jabatan ?? f.kategori_jabatan;
+    const divisi = canonical(known.backoffice, f.divisi ?? f.sub_divisi ?? f.cabang_toko ?? f.jabatan ?? f.kategori_jabatan);
     const secret = Object.fromEntries(SENSITIVE.filter((k) => f[k]).map((k) => [k, f[k]]));
     return {
       cluster,

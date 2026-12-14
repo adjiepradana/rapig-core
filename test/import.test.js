@@ -331,3 +331,29 @@ test('external employee API schema (perusahaan, sub_divisi, posisi_jabatan, kate
   assert.equal(bo2.divisi, 'Admin Finance');
   assert.equal(bo2.jabatan, 'Leader Area');
 });
+
+test('jabatan: known types decide the cluster and keep their spelling; unknown ones become new types', () => {
+  const seed = { karyawan: [
+    { nip: 'T1', nama: 'A', jabatan: 'Penaksir Emas', cabang: 'Toko T', provinsi: 'Bali', kota: 'Kota T', kecamatan: 'T' },
+    { nip: 'T2', nama: 'B', divisi: 'Pengadaan', asal_kota: 'Kota Bogor' },
+  ] };
+  const first = runImport(Buffer.from(JSON.stringify(seed)), { actor, commit: true });
+  assert.deepEqual(first.newTypes, { frontoffice: ['Penaksir Emas'], backoffice: ['Pengadaan'] });
+
+  const rows = { karyawan: [
+    // known backoffice type, although the row has a kecamatan (would otherwise mean frontoffice)
+    { nip: 'T3', nama: 'C', jabatan: 'PENGADAAN', kota: 'Kota Bogor', kecamatan: 'Bogor Tengah' },
+    // known frontoffice type, other spelling
+    { nip: 'T4', nama: 'D', jabatan: 'penaksir  emas', cabang: 'Toko T', provinsi: 'Bali', kota: 'Kota T', kecamatan: 'T' },
+    // unknown: placed by columns and added as a new type; the next row reuses it
+    { nip: 'T5', nama: 'E', jabatan: 'Satpam', cabang: 'Toko T', provinsi: 'Bali', kota: 'Kota T', kecamatan: 'T' },
+    { nip: 'T6', nama: 'F', jabatan: 'SATPAM', cabang: 'Toko T', provinsi: 'Bali', kota: 'Kota T', kecamatan: 'T' },
+  ] };
+  const r = runImport(Buffer.from(JSON.stringify(rows)), { actor, commit: true });
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual([r.clusters.frontoffice.inserted, r.clusters.backoffice.inserted], [3, 1]);
+  assert.deepEqual(r.newTypes, { frontoffice: ['Satpam'], backoffice: [] });
+  const jabatan = (nip) => getDb('frontoffice').prepare('SELECT jenis_pekerjaan AS j FROM frontoffice_employees WHERE nip = ?').get(nip)?.j;
+  assert.deepEqual(['T4', 'T5', 'T6'].map(jabatan), ['Penaksir Emas', 'Satpam', 'Satpam']);
+  assert.equal(getDb('backoffice').prepare("SELECT divisi FROM backoffice_employees WHERE nip = 'T3'").get().divisi, 'Pengadaan');
+});

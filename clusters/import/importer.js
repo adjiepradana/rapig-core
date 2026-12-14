@@ -7,7 +7,7 @@ import * as frontoffice from '../handlers/frontofficeRepo.js';
 import * as backoffice from '../handlers/backofficeRepo.js';
 import * as transactions from '../handlers/transactionRepo.js';
 import { parseUpload } from './parsers.js';
-import { classify, fieldForColumn, extraColumnName, key } from './classify.js';
+import { classify, fieldForColumn, extraColumnName, key, typeKey } from './classify.js';
 
 const CLUSTERS = ['frontoffice', 'backoffice', 'transactions'];
 const REPOS = { frontoffice, backoffice };
@@ -17,6 +17,17 @@ const CATEGORIES = {
   transactions: ['jenis_aktivitas', 'provinsi'],
 };
 const MAX_ERRORS = 100;
+const TYPE_COLUMN = { frontoffice: ['frontoffice_employees', 'jenis_pekerjaan'], backoffice: ['backoffice_employees', 'divisi'] };
+
+/** typeKey -> stored spelling of every jabatan (frontoffice) / divisi (backoffice) already in the data. */
+function knownTypes() {
+  return Object.fromEntries(Object.entries(TYPE_COLUMN).map(([cluster, [table, column]]) => {
+    const rows = getDb(cluster).prepare(`SELECT ${column} AS v, COUNT(*) AS n FROM ${table} GROUP BY ${column} ORDER BY n DESC`).all();
+    const types = new Map();
+    for (const { v } of rows) if (!types.has(typeKey(v))) types.set(typeKey(v), v); // most used spelling wins
+    return [cluster, types];
+  }));
+}
 
 /** Returns 'inserted', 'updated' or 'skipped'; throws HttpError for invalid rows. */
 function importTransaction({ body, waktu, flags }, ctx) {
@@ -85,6 +96,7 @@ export function runImport(buffer, { commit = false, actor, requestId = null, map
     committed: commit, format, totalRows: rows.length, sourceColumns: [...sourceColumns].slice(0, 200),
     ignoredColumns: [], extraColumns: [],
     clusters: Object.fromEntries(CLUSTERS.map((c) => [c, { inserted: 0, updated: 0, skipped: 0, failed: 0, categories: {} }])),
+    newTypes: { frontoffice: [], backoffice: [] }, // jabatan / divisi not in the data before, added by this import
     unclassified: 0, errors: [],
   };
   const report = (row, cluster, reason) => {
@@ -98,8 +110,9 @@ export function runImport(buffer, { commit = false, actor, requestId = null, map
       actor, requestId,
       ledgerHead: getDb('transactions').prepare('SELECT COALESCE(MAX(id), 0) AS id FROM gold_transactions').get().id,
     };
+    const known = knownTypes();
     for (const row of rows) {
-      const item = classify(row.record);
+      const item = classify(row.record, known);
       if (item.error) { result.unclassified++; report(row, null, item.error); continue; }
       const tally = result.clusters[item.cluster];
       try {
@@ -107,6 +120,12 @@ export function runImport(buffer, { commit = false, actor, requestId = null, map
         tally[outcome]++;
         if (item.cluster === 'transactions') for (const name of Object.keys(item.body.data_tambahan)) kept.add(name);
         if (outcome !== 'inserted') continue;
+        const typeColumn = TYPE_COLUMN[item.cluster]?.[1];
+        const type = typeColumn && item.body[typeColumn];
+        if (type && !known[item.cluster].has(typeKey(type))) { // a new type: later rows of this import join it
+          known[item.cluster].set(typeKey(type), type);
+          result.newTypes[item.cluster].push(type);
+        }
         for (const name of CATEGORIES[item.cluster]) {
           let value = String(item.body[name] ?? '').trim().replace(/\s+/g, ' ');
           if (!value) continue;
