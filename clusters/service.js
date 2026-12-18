@@ -79,11 +79,8 @@ function actorFrom(req) {
   };
 }
 
-function analyticsSummary() {
-  const fo = frontoffice.summary();
-  const bo = backoffice.summary();
-  const tx = transactions.summary();
-  // Merge regional figures from both clusters that carry provinsi.
+async function analyticsSummary() {
+  const [fo, bo, tx] = await Promise.all([frontoffice.summary(), backoffice.summary(), transactions.summary()]);
   const wilayah = new Map();
   const slot = (p) => wilayah.get(p) ?? wilayah.set(p, { provinsi: p, karyawanFrontoffice: 0, nasabah: 0, jual: 0, beli: 0, daftar: 0, nominal: 0 }).get(p);
   for (const r of fo.byProvinsi) slot(r.key).karyawanFrontoffice = r.total;
@@ -99,7 +96,6 @@ const server = http.createServer(async (req, res) => {
   const startedAt = performance.now();
   try {
     if (!authorizedInternal(req)) throw new HttpError(401, 'INTERNAL_AUTH', 'missing or invalid internal token');
-    // Split the raw path ourselves: new URL() would normalize dot-segments (incl. %2e%2e).
     const qIdx = req.url.indexOf('?');
     const rawPath = qIdx === -1 ? req.url : req.url.slice(0, qIdx);
     const url = { searchParams: new URLSearchParams(qIdx === -1 ? '' : req.url.slice(qIdx + 1)) };
@@ -111,12 +107,12 @@ const server = http.createServer(async (req, res) => {
 
     if (head === 'internal') {
       if (rest.join('/') === 'health') return send(res, 200, { status: 'ok', pid: process.pid, uptime: process.uptime() }, startedAt);
-      if (rest.join('/') === 'analytics/summary' && req.method === 'GET') return send(res, 200, analyticsSummary(), startedAt);
+      if (rest.join('/') === 'analytics/summary' && req.method === 'GET') return send(res, 200, await analyticsSummary(), startedAt);
       if (rest.join('/') === 'export' && req.method === 'GET') {
-        return send(res, 200, exportData(url.searchParams.get('dataset'), { sensitive: url.searchParams.get('sensitive') === '1' }), startedAt);
+        return send(res, 200, await exportData(url.searchParams.get('dataset'), { sensitive: url.searchParams.get('sensitive') === '1' }), startedAt);
       }
       if (rest.join('/') === 'clear' && req.method === 'POST') {
-        return send(res, 200, clearData(url.searchParams.get('dataset'), {
+        return send(res, 200, await clearData(url.searchParams.get('dataset'), {
           dryRun: url.searchParams.get('dry') === '1',
           backup: url.searchParams.get('backup') !== '0',
           actor: actorFrom(req),
@@ -127,7 +123,7 @@ const server = http.createServer(async (req, res) => {
         const buffer = await readRaw(req, MAX_IMPORT_BYTES);
         let mapping = null;
         try { mapping = JSON.parse(url.searchParams.get('map') || 'null'); } catch { throw new HttpError(400, 'INVALID_MAPPING', 'map must be JSON'); }
-        return send(res, 200, runImport(buffer, {
+        return send(res, 200, await runImport(buffer, {
           mapping,
           commit: url.searchParams.get('commit') === '1',
           actor: actorFrom(req),
@@ -140,7 +136,7 @@ const server = http.createServer(async (req, res) => {
     if (!repo) throw new HttpError(404, 'UNKNOWN_CLUSTER', `unknown cluster "${head}"`);
 
     const body = await readJson(req);
-    const result = repo.handle({
+    const result = await repo.handle({
       method: req.method,
       segments: rest,
       query: url.searchParams,
@@ -154,7 +150,7 @@ const server = http.createServer(async (req, res) => {
     if (err instanceof HttpError) {
       return send(res, err.status, { error: { code: err.code, message: err.message, details: err.details } }, startedAt);
     }
-    if (/SQLITE_BUSY|database is locked/i.test(err?.message ?? '')) {
+    if (err?.code === '55P03' || err?.code === '40P01' || err?.code === '40001') {
       return send(res, 503, { error: { code: 'DB_BUSY', message: 'database busy, retry' } }, startedAt);
     }
     console.error('[clusters] unhandled error:', err);
@@ -163,15 +159,15 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.keepAliveTimeout = 65_000;
-initAll();
+await initAll();
 server.listen(PORT, HOST, () => {
   console.log(`[clusters] data engine listening on http://${HOST}:${PORT}`);
   process.send?.({ type: 'ready', service: 'clusters' });
 });
 
 function shutdown() {
-  server.close(() => { closeAll(); process.exit(0); });
-  setTimeout(() => { closeAll(); process.exit(0); }, 3000).unref();
+  server.close(async () => { await closeAll(); process.exit(0); });
+  setTimeout(async () => { await closeAll(); process.exit(0); }, 3000).unref();
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

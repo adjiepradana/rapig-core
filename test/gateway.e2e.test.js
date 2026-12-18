@@ -9,37 +9,55 @@ import { join } from 'node:path';
 import { createHmac, createHash, randomBytes } from 'node:crypto';
 
 const root = new URL('..', import.meta.url).pathname;
+const HAS_PG = Boolean(process.env.TEST_DATABASE_URL || process.env.DATABASE_URL);
+const PG_PREFIX = `test_e2e_${randomBytes(4).toString('hex')}_`;
+if (process.env.TEST_DATABASE_URL) process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
 const dir = mkdtempSync(join(tmpdir(), 're-e2e-'));
 const cfg = join(dir, 'config');
 mkdirSync(cfg);
 const pol = JSON.parse(readFileSync(join(root, 'config/policies.json'), 'utf8'));
-pol.clusters.frontoffice.operatingHours.enabled = false; // tests must not depend on the clock
+pol.clusters.frontoffice.operatingHours.enabled = false;
 pol.global.rateLimit.max = 100000;
 writeFileSync(join(cfg, 'policies.json'), JSON.stringify(pol));
 
 const GW_PORT = 18000 + Math.floor(Math.random() * 1000);
 const G = `http://127.0.0.1:${GW_PORT}`;
-let proc, creds, adminToken;
+let proc, creds, adminToken, booted = false;
 
 before(async () => {
+  if (!HAS_PG) return;
   proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'main.js'], {
     cwd: root,
     env: {
-      ...process.env, RAPIG_DATA_DIR: dir, RAPIG_CONFIG_DIR: cfg, GATEWAY_PORT: String(GW_PORT),
-      DASHBOARD_PORT: String(GW_PORT + 1000), CLUSTER_PORT: String(GW_PORT + 2000), RAPIG_TRUST_PROXY: '1',
-      ADMIN_PASSWORD: 'e2e-Password-123',
+      ...process.env, RAPIG_DATA_DIR: dir, RAPIG_CONFIG_DIR: cfg, RAPIG_PG_SCHEMA_PREFIX: PG_PREFIX,
+      GATEWAY_PORT: String(GW_PORT), DASHBOARD_PORT: String(GW_PORT + 1000), CLUSTER_PORT: String(GW_PORT + 2000),
+      RAPIG_TRUST_PROXY: '1', ADMIN_PASSWORD: 'e2e-Password-123',
     },
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let out = '', err = '';
+  proc.stderr.on('data', (b) => { err += String(b); if (err.length > 4000) err = err.slice(-4000); });
   await new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('stack did not start')), 20000);
-    proc.stdout.on('data', (b) => { if (String(b).includes('all services up')) { clearTimeout(t); resolve(); } });
-    proc.once('exit', () => reject(new Error('stack exited')));
+    const t = setTimeout(() => reject(new Error(`stack did not start within 20s\n${err || out}`)), 20000);
+    proc.stdout.on('data', (b) => {
+      out += String(b);
+      if (out.includes('all services up')) { clearTimeout(t); booted = true; resolve(); }
+    });
+    proc.once('exit', (code, signal) => {
+      clearTimeout(t);
+      reject(new Error(`stack exited (code=${code}, signal=${signal})${err ? `\n${err.trim()}` : ''}`));
+    });
   });
   creds = JSON.parse(readFileSync(join(dir, 'bootstrap-credentials.json'), 'utf8'));
 });
 after(async () => {
   if (proc && proc.exitCode === null) { proc.kill('SIGTERM'); await new Promise((r) => proc.once('exit', r)); }
+  if (HAS_PG && booted) {
+    process.env.RAPIG_PG_SCHEMA_PREFIX = PG_PREFIX;
+    const { getPool, closeAll, schemaOf, DB_NAMES } = await import('../clusters/dbManager.js');
+    for (const s of DB_NAMES) await getPool().query(`DROP SCHEMA IF EXISTS "${schemaOf(s)}" CASCADE`).catch(() => {});
+    await closeAll();
+  }
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -57,14 +75,14 @@ function signed(method, path, body, { apiKey, hmacSecret }, o = {}) {
 }
 const code = async (r) => (await r.json().catch(() => ({}))).error?.code;
 
-test('no credentials / bad credentials are rejected', async () => {
+test('no credentials / bad credentials are rejected', { skip: !HAS_PG && 'set TEST_DATABASE_URL or DATABASE_URL for E2E' }, async () => {
   assert.equal((await fetch(`${G}/api/transactions/users`)).status, 401);
   assert.equal(await code(await fetch(`${G}/api/transactions/users`, { headers: { authorization: 'Bearer abc.def.ghi' } })), 'INVALID_TOKEN');
   const bad = { apiKey: 'rek_abcdefgh_' + 'x'.repeat(30), hmacSecret: 'x' };
   assert.equal(await code(await signed('GET', '/api/transactions/users', undefined, bad)), 'INVALID_API_KEY');
 });
 
-test('valid key works; tampered signature, replayed nonce and stale timestamp are rejected', async () => {
+test('valid key works; tampered signature, replayed nonce and stale timestamp are rejected', { skip: !HAS_PG && 'set TEST_DATABASE_URL or DATABASE_URL for E2E' }, async () => {
   const k = creds.demoBranchKey;
   const ok = await signed('GET', '/api/transactions/users', undefined, k);
   assert.equal(ok.status, 200);
@@ -75,7 +93,7 @@ test('valid key works; tampered signature, replayed nonce and stale timestamp ar
   assert.equal(await code(await signed('GET', '/api/transactions/users', undefined, k, { ts: Date.now() - 3600_000 })), 'STALE_REQUEST');
 });
 
-test('a body signed for one payload cannot be swapped for another', async () => {
+test('a body signed for one payload cannot be swapped for another', { skip: !HAS_PG && 'set TEST_DATABASE_URL or DATABASE_URL for E2E' }, async () => {
   const k = creds.demoBranchKey;
   const ts = String(Date.now()), nonce = randomBytes(16).toString('base64url');
   const good = Buffer.from(JSON.stringify({ a: 1 }));
@@ -88,7 +106,7 @@ test('a body signed for one payload cannot be swapped for another', async () => 
   assert.equal(await code(r), 'BAD_SIGNATURE');
 });
 
-test('a key is confined to its scopes and path traversal is refused', async () => {
+test('a key is confined to its scopes and path traversal is refused', { skip: !HAS_PG && 'set TEST_DATABASE_URL or DATABASE_URL for E2E' }, async () => {
   const k = creds.demoBranchKey; // scopes: frontoffice, transactions
   assert.equal(await code(await signed('GET', '/api/backoffice/users', undefined, k)), 'AUTH_METHOD_NOT_ALLOWED');
   // fetch() would normalise %2e%2e client-side, so send the raw path over a plain socket.
@@ -103,7 +121,7 @@ test('a key is confined to its scopes and path traversal is refused', async () =
   assert.equal(raw.error.code, 'BAD_PATH');
 });
 
-test('oversized body from an anonymous client is rejected before it is buffered', async () => {
+test('oversized body from an anonymous client is rejected before it is buffered', { skip: !HAS_PG && 'set TEST_DATABASE_URL or DATABASE_URL for E2E' }, async () => {
   const t0 = Date.now();
   const big = Buffer.alloc(900 * 1024);
   const r = await fetch(`${G}/api/transactions/users`, { method: 'POST', body: big, headers: { 'content-type': 'application/octet-stream' } });
@@ -111,7 +129,7 @@ test('oversized body from an anonymous client is rejected before it is buffered'
   assert.ok(Date.now() - t0 < 2000);
 });
 
-test('admin login: wrong password 401, per-username throttle kicks in, correct password gets a JWT', async () => {
+test('admin login: wrong password 401, per-username throttle kicks in, correct password gets a JWT', { skip: !HAS_PG && 'set TEST_DATABASE_URL or DATABASE_URL for E2E' }, async () => {
   const login = (password) => fetch(`${G}/auth/token`, {
     method: 'POST', body: JSON.stringify({ username: 'admin', password }),
     headers: { 'x-forwarded-for': `203.0.113.${Math.floor(Math.random() * 250)}` }, // different IP each time: only the per-user limit can stop this
@@ -126,14 +144,14 @@ test('admin login: wrong password 401, per-username throttle kicks in, correct p
   assert.ok(limited > 0, 'rotating source IPs must not bypass the per-username limit');
 });
 
-test('spoofed X-Forwarded-For prefix does not change the rate-limit identity', async () => {
+test('spoofed X-Forwarded-For prefix does not change the rate-limit identity', { skip: !HAS_PG && 'set TEST_DATABASE_URL or DATABASE_URL for E2E' }, async () => {
   const k = creds.demoBranchKey;
   const r = await signed('GET', '/api/transactions/users', undefined, k, { headers: { 'x-forwarded-for': '1.2.3.4, 198.51.100.7' } });
   assert.equal(r.status, 200);
   assert.ok(r.headers.get('x-ratelimit-ip-limit'));
 });
 
-test('dashboard assets: compressed, ETag/304, immutable versioned URLs', async () => {
+test('dashboard assets: compressed, ETag/304, immutable versioned URLs', { skip: !HAS_PG && 'set TEST_DATABASE_URL or DATABASE_URL for E2E' }, async () => {
   const D = `http://127.0.0.1:${GW_PORT + 1000}`;
   const html = await fetch(`${D}/`, { headers: { 'accept-encoding': 'br' } });
   assert.equal(html.headers.get('content-encoding'), 'br');
@@ -155,7 +173,7 @@ test('dashboard assets: compressed, ETag/304, immutable versioned URLs', async (
   assert.match(gw.headers.get('strict-transport-security') ?? '', /max-age=31536000/);
 });
 
-test('data clearing: needs the admin password and the typed confirmation, keeps the audit chain, never reachable via gateway', async () => {
+test('data clearing: needs the admin password and the typed confirmation, keeps the audit chain, never reachable via gateway', { skip: !HAS_PG && 'set TEST_DATABASE_URL or DATABASE_URL for E2E' }, async () => {
   const D = `http://127.0.0.1:${GW_PORT + 1000}`;
   const login = await fetch(`${D}/api/login`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'rapig-core-dashboard' },
@@ -189,7 +207,7 @@ test('data clearing: needs the admin password and the typed confirmation, keeps 
   assert.equal(done.status, 200);
   const out = await done.json();
   assert.ok(out.deleted.transaction_users >= 1 && out.backup);
-  assert.ok(existsSync(join(out.backup, 'transactions.db')), 'a backup copy was written first');
+  assert.ok(existsSync(join(out.backup, 'transactions.json')), 'a backup copy was written first');
 
   assert.equal((await (await signed('GET', '/api/nasabah', undefined, k)).json()).total, 0);
   const stats = await (await signed('GET', '/api/transactions/stats', undefined, k)).json();

@@ -13,7 +13,7 @@ import { pipeline } from 'node:stream';
 import { createGzip, constants as zlib } from 'node:zlib';
 import { loadPolicies, validatePolicies } from '../shared/policies.js';
 import { POLICIES_PATH, getSecrets } from '../shared/secrets.js';
-import { getDb } from '../clusters/dbManager.js';
+import { initAll, getDb, closeAll, schemaOf } from '../clusters/dbManager.js';
 import { Telemetry } from './telemetry.js';
 import {
   GatewayError, clientIp, proxyTrusted, secureTransport, ipAllowed, identify, verifySignature, authorizeCluster, consumeNonce, issueToken, touchApiKey,
@@ -23,7 +23,6 @@ import { checkOperatingHours, upstreamDeadline } from './middlewares/timeControl
 import { TokenBucketThrottle, readBodyLimited, PayloadTooLargeError } from './middlewares/bandwidthLimit.js';
 
 const PORT = Number(process.env.GATEWAY_PORT || 8080);
-// Without TLS, credentials and customer data would cross the network in clear text: stay local.
 const HAS_TLS = Boolean(process.env.TLS_KEY_PATH && process.env.TLS_CERT_PATH);
 const HOST = process.env.GATEWAY_HOST || (HAS_TLS ? '0.0.0.0' : '127.0.0.1');
 const UPSTREAM = { host: process.env.CLUSTER_HOST || '127.0.0.1', port: Number(process.env.CLUSTER_PORT || 9001) };
@@ -32,7 +31,7 @@ const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'p
   'transfer-encoding', 'upgrade', 'host', 'content-length']);
 const STRIP_TO_UPSTREAM = new Set(['authorization', 'x-api-key', 'x-signature', 'cookie']);
 
-const GZIP_MIN_BYTES = 1024; // smaller bodies fit in one packet anyway
+const GZIP_MIN_BYTES = 1024;
 const upstreamAgent = new http.Agent({ keepAlive: true, maxSockets: 256 });
 const telemetry = new Telemetry();
 const ipLimiter = new SlidingWindowLimiter();
@@ -48,9 +47,8 @@ const liveThrottles = { frontoffice: new Set(), backoffice: new Set(), transacti
 function applyPolicies(next, source) {
   const { ok, errors, value } = validatePolicies(next);
   if (!ok) { console.error(`[gateway] rejected policies from ${source}:`, errors.join('; ')); return false; }
-  if (value.version === policies.version && value.updatedAt === policies.updatedAt) return false; // duplicate
+  if (value.version === policies.version && value.updatedAt === policies.updatedAt) return false;
   policies = value;
-  // Bandwidth changes also apply to downloads already in flight.
   for (const [cluster, set] of Object.entries(liveThrottles)) {
     for (const t of set) t.setRate(policies.clusters[cluster].bandwidthBytesPerSec);
   }
@@ -59,13 +57,11 @@ function applyPolicies(next, source) {
   return true;
 }
 
-// Path 1: control plane pushes via IPC (process.send from the master).
 process.on('message', (msg) => {
   if (msg?.type === 'policy:apply') applyPolicies(msg.policies, 'ipc');
   if (msg?.type === 'shutdown') shutdown();
 });
 
-// Path 2: fs.watch on the config directory (survives atomic rename-replace of the file).
 let watchDebounce;
 watch(dirname(POLICIES_PATH), (_event, filename) => {
   if (filename && filename !== basename(POLICIES_PATH)) return;
@@ -80,27 +76,31 @@ watch(dirname(POLICIES_PATH), (_event, filename) => {
 
 let auditBuffer = [];
 function audit(entry) { auditBuffer.push(entry); }
-function flushAudit() {
+async function flushAudit() {
   if (!auditBuffer.length) return;
   const rows = auditBuffer;
   auditBuffer = [];
-  const db = getDb('control');
-  const stmt = db.prepare(`INSERT INTO audit_logs (ts, category, request_id, actor, actor_type, ip, cluster, method, path, status,
-                           latency_ms, bytes_in, bytes_out, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const cols = 14;
+  const values = [];
+  const placeholders = rows.map((r, i) => {
+    const b = i * cols;
+    values.push(r.ts, r.category, r.requestId, r.actor ?? null, r.actorType ?? null, r.ip, r.cluster ?? null, r.method,
+      r.path, r.status, r.latencyMs, r.bytesIn ?? 0, r.bytesOut ?? 0, r.detail ?? null);
+    return `($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5},$${b + 6},$${b + 7},$${b + 8},$${b + 9},$${b + 10},$${b + 11},$${b + 12},$${b + 13},$${b + 14})`;
+  }).join(',');
   try {
-    db.exec('BEGIN');
-    for (const r of rows) {
-      stmt.run(r.ts, r.category, r.requestId, r.actor ?? null, r.actorType ?? null, r.ip, r.cluster ?? null, r.method,
-        r.path, r.status, r.latencyMs, r.bytesIn ?? 0, r.bytesOut ?? 0, r.detail ?? null);
-    }
-    db.exec('COMMIT');
+    await getDb('control').query(
+      `INSERT INTO "${schemaOf('control')}".audit_logs
+       (ts, category, request_id, actor, actor_type, ip, cluster, method, path, status, latency_ms, bytes_in, bytes_out, detail)
+       VALUES ${placeholders}`,
+      values,
+    );
   } catch (err) {
-    try { db.exec('ROLLBACK'); } catch { /* noop */ }
     console.error('[gateway] audit flush failed:', err.message);
-    auditBuffer.unshift(...rows.slice(0, 10_000)); // retry next tick, bounded
+    auditBuffer.unshift(...rows.slice(0, 10_000));
   }
 }
-setInterval(flushAudit, 1000).unref();
+setInterval(() => { flushAudit(); }, 1000).unref();
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -154,7 +154,6 @@ function proxy(req, res, ctx, cluster, subPath, search, body, identity, policy) 
       ...UPSTREAM, agent: upstreamAgent, method: req.method, path: `/${cluster}${subPath}${search}`, headers, signal: deadline.signal,
     });
 
-    // Client went away before we finished -> stop upstream work.
     res.once('close', () => { if (!res.writableFinished) deadline.cancel(new Error('client closed')); });
 
     upReq.on('response', (upRes) => {
@@ -164,7 +163,6 @@ function proxy(req, res, ctx, cluster, subPath, search, body, identity, policy) 
       for (const [k, v] of Object.entries(upRes.headers)) if (!HOP_BY_HOP.has(k) || k === 'content-length') out[k] = v;
       out['x-upstream-latency-ms'] = ctx.upstreamMs.toFixed(2);
       if (policy.bandwidthBytesPerSec) out['x-bandwidth-limit'] = `${policy.bandwidthBytesPerSec} B/s`;
-      // Compress only for clients that ask for it; the egress limit then applies to the bytes on the wire.
       const gzip = Number(upRes.headers['content-length']) >= GZIP_MIN_BYTES && req.method !== 'HEAD'
         && /(^|,)\s*gzip\s*(,|;\s*q=(?!0(\.0*)?\s*(,|$))|$)/i.test(req.headers['accept-encoding'] ?? '');
       if (gzip) {
@@ -248,7 +246,6 @@ async function handle(req, res) {
       ctx.bytesIn = raw.length;
       let creds;
       try { creds = JSON.parse(raw.toString('utf8') || '{}'); } catch { throw new GatewayError(400, 'INVALID_JSON', 'body must be JSON'); }
-      // Also throttle per username so a distributed attack on one account is slowed down.
       if (typeof creds.username === 'string') {
         rateLimit(authLimiter, `authuser:${creds.username.slice(0, 64).toLowerCase()}`, { windowMs: 60_000, max: 20 }, res, 'authuser');
       }
@@ -257,13 +254,10 @@ async function handle(req, res) {
       return sendJson(res, 200, out);
     }
 
-    // /api/nasabah is a short alias; it is governed by the "transactions" cluster policy and scope.
     const m = ROUTE_RE.exec(pathname.replace(/^\/api\/nasabah(?=\/|$)/, '/api/transactions/nasabah'));
     if (!m) throw new GatewayError(404, 'NOT_FOUND', 'unknown route; use /api/{frontoffice|backoffice|transactions}/...');
     const cluster = m[1];
     const subPath = m[2] ?? '';
-    // Reject dot-segments in raw *and* percent-decoded form (WHATWG URL parsers treat %2e%2e as ..)
-    // and encoded slashes/backslashes, so a request can never escape into another cluster's route.
     for (const seg of subPath.split('/')) {
       let dec;
       try { dec = decodeURIComponent(seg); } catch { throw new GatewayError(400, 'BAD_PATH', 'malformed percent-encoding'); }
@@ -275,25 +269,20 @@ async function handle(req, res) {
 
     if (!policy.enabled) throw new GatewayError(503, 'CLUSTER_DISABLED', `cluster "${cluster}" is disabled by policy`);
 
-    // 1. network origin
     if (!ipAllowed(ctx.ip, policy.ipWhitelist)) throw new GatewayError(403, 'IP_NOT_ALLOWED', `IP ${ctx.ip} is not whitelisted for "${cluster}"`);
 
-    // 2. time window
     const hours = checkOperatingHours(policy, g.timezone);
     if (!hours.allowed) {
       throw new GatewayError(403, 'OUTSIDE_OPERATING_HOURS',
         `cluster "${cluster}" only accepts requests ${hours.window} ${hours.timeZone} (now ${hours.local})`);
     }
 
-    // 3. coarse per-IP limit before doing any expensive work
     rateLimit(ipLimiter, `ip:${ctx.ip}`, g.rateLimit, res, 'ip');
 
-    // 4. credential check + RBAC BEFORE buffering the body, so anonymous clients cannot make us hold large uploads
-    const identity = identify(req);
+    const identity = await identify(req);
     ctx.identity = identity;
     authorizeCluster(identity, cluster, policy);
 
-    // 5. ingress limit (413) — body is buffered because the HMAC covers it
     let body;
     try {
       body = await readBodyLimited(req, { maxBytes: policy.maxUploadBytes, bytesPerSec: policy.ingressBytesPerSec });
@@ -306,16 +295,13 @@ async function handle(req, res) {
     }
     ctx.bytesIn = body.length;
 
-    // 6. HMAC over the body, then anti-replay (nonce is only burned by a valid signature)
     verifySignature(identity, req, body);
     delete identity._row;
-    if (identity.type === 'apikey' || policy.requireNonce) consumeNonce(identity.id, req, g.maxClockSkewMs);
+    if (identity.type === 'apikey' || policy.requireNonce) await consumeNonce(identity.id, req, g.maxClockSkewMs);
     if (identity.keyRowId) touchApiKey(identity.keyRowId);
 
-    // 7. per identity + cluster limit
     rateLimit(identityLimiter, `${identity.id}:${cluster}`, policy.rateLimit, res, 'cluster');
 
-    // 8. forward
     await proxy(req, res, ctx, cluster, subPath, search, body, identity, policy);
   } catch (err) {
     if (err instanceof GatewayError) return sendError(res, ctx, err);
@@ -331,12 +317,12 @@ const tls = HAS_TLS
   ? { key: readFileSync(process.env.TLS_KEY_PATH), cert: readFileSync(process.env.TLS_CERT_PATH) }
   : null;
 const server = tls ? https.createServer(tls, handle) : http.createServer(handle);
-server.headersTimeout = 10_000;   // slowloris protection
+server.headersTimeout = 10_000;
 server.requestTimeout = 60_000;
 server.keepAliveTimeout = 15_000;
 server.maxHeadersCount = 100;
 
-getDb('control');
+await initAll();
 telemetry.start();
 server.listen(PORT, HOST, () => {
   console.log(`[gateway] listening on ${tls ? 'https' : 'http'}://${HOST}:${PORT} (policies v${policies.version})`);
@@ -347,9 +333,9 @@ server.listen(PORT, HOST, () => {
 });
 
 function shutdown() {
-  server.close(() => { flushAudit(); process.exit(0); });
+  server.close(async () => { await flushAudit(); await closeAll(); process.exit(0); });
   server.closeIdleConnections?.();
-  setTimeout(() => { flushAudit(); process.exit(0); }, 5000).unref();
+  setTimeout(async () => { await flushAudit(); await closeAll(); process.exit(0); }, 5000).unref();
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

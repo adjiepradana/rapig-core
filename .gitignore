@@ -1,4 +1,5 @@
 # Databases, secrets, passwords and backups never leave this machine
+node_modules/
 data/*
 !data/.gitkeep
 .env*
