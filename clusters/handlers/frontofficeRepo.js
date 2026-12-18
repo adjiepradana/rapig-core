@@ -1,6 +1,6 @@
-// Cluster 1 — Karyawan Frontoffice (cabang toko). frontoffice.db
+// Cluster 1 — Karyawan Frontoffice (cabang toko). Schema: frontoffice
 // Branch-bound API keys only ever see / modify employees of their own cabang_toko.
-import { getDb } from '../dbManager.js';
+import { getDb, schemaOf } from '../dbManager.js';
 import {
   HttpError, validate, pagination, buildWhere, parseId, isUniqueViolation, notFound, forbidden, nowIso,
 } from './common.js';
@@ -22,102 +22,113 @@ const SPEC = {
   status_aktif: { type: 'bool' },
 };
 
-const db = () => getDb('frontoffice');
-const getById = (id) => db().prepare('SELECT * FROM frontoffice_employees WHERE id = ?').get(id);
+const table = () => `"${schemaOf('frontoffice')}".frontoffice_employees`;
+const db = (client = null) => getDb('frontoffice', client);
+const getById = (id, client = null) => db(client).one(`SELECT * FROM ${table()} WHERE id = $1`, [id]);
 
 function assertBranch(actor, cabang) {
   if (actor.cabang && actor.cabang !== cabang) throw forbidden(`API key is bound to cabang "${actor.cabang}"`);
 }
 
-function list(query, actor) {
-  const extra = actor.cabang ? [['cabang_toko = :actor_cabang', { actor_cabang: actor.cabang }]] : [];
+async function list(query, actor) {
+  const extra = actor.cabang ? [[(p) => `cabang_toko = ${p}`, actor.cabang]] : [];
   const { where, params } = buildWhere(query, FILTERS, { like: ['nama_lengkap', 'nip'], extra });
   const { limit, offset } = pagination(query);
-  const total = db().prepare(`SELECT COUNT(*) AS n FROM frontoffice_employees ${where}`).get(params).n;
-  const data = db().prepare(
-    `SELECT * FROM frontoffice_employees ${where} ORDER BY cabang_toko, nama_lengkap LIMIT :limit OFFSET :offset`,
-  ).all({ ...params, limit, offset });
+  const total = (await db().one(`SELECT COUNT(*) AS n FROM ${table()} ${where}`, params)).n;
+  const data = await db().all(
+    `SELECT * FROM ${table()} ${where} ORDER BY cabang_toko, nama_lengkap LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, limit, offset],
+  );
   return { data, total, limit, offset };
 }
 
-function stats(query, actor) {
+async function stats(query, actor) {
   const groupBy = query.get('group_by') || 'provinsi';
   if (!GROUPABLE.includes(groupBy)) throw new HttpError(400, 'INVALID_GROUP', `group_by must be one of ${GROUPABLE.join(', ')}`);
-  const extra = actor.cabang ? [['cabang_toko = :actor_cabang', { actor_cabang: actor.cabang }]] : [];
+  const extra = actor.cabang ? [[(p) => `cabang_toko = ${p}`, actor.cabang]] : [];
   const { where, params } = buildWhere(query, FILTERS, { extra });
   const keyExpr = ['perusahaan', 'sub_divisi', 'kategori_jabatan'].includes(groupBy)
     ? `COALESCE(NULLIF(${groupBy}, ''), 'Tidak diisi')` : groupBy;
-  const rows = db().prepare(`
-    SELECT ${keyExpr} AS key, COUNT(*) AS total, SUM(status_aktif) AS aktif
-    FROM frontoffice_employees ${where} GROUP BY ${keyExpr} ORDER BY total DESC, key`).all(params);
-  // Jabatan breakdown per group, using whatever jabatan values the data holds.
+  const rows = await db().all(`
+    SELECT ${keyExpr} AS key, COUNT(*) AS total, COALESCE(SUM(status_aktif), 0) AS aktif
+    FROM ${table()} ${where} GROUP BY ${keyExpr} ORDER BY total DESC, key`, params);
   if (groupBy !== 'jenis_pekerjaan') {
     const byKey = new Map(rows.map((r) => [r.key, (r.per_jenis_pekerjaan = {})]));
-    for (const r of db().prepare(`
+    for (const r of await db().all(`
       SELECT ${keyExpr} AS key, jenis_pekerjaan AS jenis, COUNT(*) AS n
-      FROM frontoffice_employees ${where} GROUP BY ${keyExpr}, jenis_pekerjaan ORDER BY n DESC, jenis`).all(params)) {
+      FROM ${table()} ${where} GROUP BY ${keyExpr}, jenis_pekerjaan ORDER BY n DESC, jenis`, params)) {
       byKey.get(r.key)[r.jenis] = r.n;
     }
   }
   return { group_by: groupBy, data: rows };
 }
 
-function create(body, actor) {
+async function create(body, actor, client = null) {
   const v = validate(body, SPEC);
   if (actor.cabang) {
     v.cabang_toko ??= actor.cabang;
     assertBranch(actor, v.cabang_toko);
   }
   try {
-    const r = db().prepare(`
-      INSERT INTO frontoffice_employees (nip, nama_lengkap, jenis_pekerjaan, cabang_toko, perusahaan, sub_divisi, kategori_jabatan, provinsi, kota, kecamatan, status_aktif)
-      VALUES (:nip, :nama_lengkap, :jenis_pekerjaan, :cabang_toko, :perusahaan, :sub_divisi, :kategori_jabatan, :provinsi, :kota, :kecamatan, :status_aktif)`,
-    ).run({
-      perusahaan: null, sub_divisi: null, kategori_jabatan: null,
-      ...v, status_aktif: v.status_aktif ?? 1,
-    });
-    return { status: 201, body: { data: getById(r.lastInsertRowid) } };
+    const row = await db(client).one(`
+      INSERT INTO ${table()} (nip, nama_lengkap, jenis_pekerjaan, cabang_toko, perusahaan, sub_divisi, kategori_jabatan, provinsi, kota, kecamatan, status_aktif)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      RETURNING *`,
+    [
+      v.nip, v.nama_lengkap, v.jenis_pekerjaan, v.cabang_toko,
+      v.perusahaan ?? null, v.sub_divisi ?? null, v.kategori_jabatan ?? null,
+      v.provinsi, v.kota, v.kecamatan, v.status_aktif ?? 1,
+    ]);
+    return { status: 201, body: { data: row } };
   } catch (err) {
     if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_NIP', `NIP ${v.nip} already exists`);
     throw err;
   }
 }
 
-function update(id, body, actor) {
-  const row = getById(id);
+async function update(id, body, actor) {
+  const row = await getById(id);
   if (!row) throw notFound('employee');
   assertBranch(actor, row.cabang_toko);
   const v = validate(body, SPEC, { partial: true });
   if (v.cabang_toko) assertBranch(actor, v.cabang_toko);
-  const sets = Object.keys(v).map((k) => `${k} = :${k}`).join(', ');
+  const entries = Object.entries(v);
+  const sets = entries.map(([k], i) => `${k} = $${i + 1}`).join(', ');
+  const vals = entries.map(([, val]) => val);
   try {
-    db().prepare(`UPDATE frontoffice_employees SET ${sets}, updated_at = :now WHERE id = :id`).run({ ...v, now: nowIso(), id });
+    const updated = await db().one(
+      `UPDATE ${table()} SET ${sets}, updated_at = $${vals.length + 1} WHERE id = $${vals.length + 2} RETURNING *`,
+      [...vals, nowIso(), id],
+    );
+    return { data: updated };
   } catch (err) {
     if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_NIP', 'NIP already exists');
     throw err;
   }
-  return { data: getById(id) };
 }
 
 /** Employees are deactivated (status_aktif = 0), never hard-deleted. */
-function deactivate(id, actor) {
-  const row = getById(id);
+async function deactivate(id, actor) {
+  const row = await getById(id);
   if (!row) throw notFound('employee');
   assertBranch(actor, row.cabang_toko);
-  db().prepare('UPDATE frontoffice_employees SET status_aktif = 0, updated_at = ? WHERE id = ?').run(nowIso(), id);
-  return { data: getById(id) };
+  const updated = await db().one(
+    `UPDATE ${table()} SET status_aktif = 0, updated_at = $1 WHERE id = $2 RETURNING *`,
+    [nowIso(), id],
+  );
+  return { data: updated };
 }
 
-export function handle({ method, segments, query, body, actor }) {
+export async function handle({ method, segments, query, body, actor, tx = null }) {
   const [resource, idStr] = segments;
   if (resource === 'employees') {
     if (!idStr) {
       if (method === 'GET') return list(query, actor);
-      if (method === 'POST') return create(body, actor);
+      if (method === 'POST') return create(body, actor, tx);
     } else {
       const id = parseId(idStr);
       if (method === 'GET') {
-        const row = getById(id);
+        const row = await getById(id);
         if (!row) throw notFound('employee');
         assertBranch(actor, row.cabang_toko);
         return { data: row };
@@ -131,19 +142,29 @@ export function handle({ method, segments, query, body, actor }) {
   throw notFound('route');
 }
 
-export function summary() {
+export async function summary() {
   const d = db();
-  const group = (col) => d.prepare(
-    `SELECT ${col} AS key, COUNT(*) AS total, SUM(status_aktif) AS aktif FROM frontoffice_employees GROUP BY ${col} ORDER BY total DESC`,
-  ).all();
+  const group = (col) => d.all(
+    `SELECT ${col} AS key, COUNT(*) AS total, COALESCE(SUM(status_aktif), 0) AS aktif FROM ${table()} GROUP BY ${col} ORDER BY total DESC`,
+  );
+  const [totals, byJenisPekerjaan, byCabang, byProvinsi, byKota] = await Promise.all([
+    d.one(`SELECT COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN status_aktif = 1 THEN 1 ELSE 0 END), 0) AS aktif,
+                  COUNT(DISTINCT cabang_toko) AS cabang_count
+           FROM ${table()}`),
+    group('jenis_pekerjaan'),
+    group('cabang_toko'),
+    group('provinsi'),
+    d.all(`SELECT provinsi, kota AS key, COUNT(*) AS total FROM ${table()}
+           GROUP BY provinsi, kota ORDER BY total DESC LIMIT 25`),
+  ]);
   return {
-    total: d.prepare('SELECT COUNT(*) AS n FROM frontoffice_employees').get().n,
-    aktif: d.prepare('SELECT COUNT(*) AS n FROM frontoffice_employees WHERE status_aktif = 1').get().n,
-    cabangCount: d.prepare('SELECT COUNT(DISTINCT cabang_toko) AS n FROM frontoffice_employees').get().n,
-    byJenisPekerjaan: group('jenis_pekerjaan'),
-    byCabang: group('cabang_toko'),
-    byProvinsi: group('provinsi'),
-    byKota: d.prepare(`SELECT provinsi, kota AS key, COUNT(*) AS total FROM frontoffice_employees
-                       GROUP BY provinsi, kota ORDER BY total DESC LIMIT 25`).all(),
+    total: totals.total,
+    aktif: totals.aktif,
+    cabangCount: totals.cabang_count,
+    byJenisPekerjaan,
+    byCabang,
+    byProvinsi,
+    byKota,
   };
 }

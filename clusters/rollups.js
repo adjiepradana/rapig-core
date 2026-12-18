@@ -1,86 +1,113 @@
-// Read-side structures of transactions.db that keep reads fast as the ledger grows.
-// The data engine is single-threaded and SQLite is synchronous: one slow aggregate stalls
-// every other request. So totals are not computed from the ledger on demand; triggers keep
-// them up to date inside the same SQL transaction as the write (a rollback undoes both).
-// `cabang` is '' for customers without a branch.
+// Read-side rollup tables and PostgreSQL triggers in the `transactions` schema.
+// Totals stay synced inside the same SQL transaction as writes; rollbacks undo both.
 
-const ADD_USER = (row, delta) => `
-  INSERT INTO rollup_users (cabang, provinsi, users) VALUES (COALESCE(${row}.cabang_toko, ''), ${row}.provinsi, ${delta})
-  ON CONFLICT (cabang, provinsi) DO UPDATE SET users = users + excluded.users;`;
+export function buildRollupDdl(txSchema) {
+  const q = `"${txSchema}"`;
+  return [
+    `CREATE TABLE IF NOT EXISTS ${q}.rollup_users (
+      cabang   TEXT NOT NULL,
+      provinsi TEXT NOT NULL,
+      users    BIGINT NOT NULL,
+      PRIMARY KEY (cabang, provinsi)
+    )`,
+    `CREATE TABLE IF NOT EXISTS ${q}.rollup_ledger (
+      cabang   TEXT NOT NULL,
+      provinsi TEXT NOT NULL,
+      jenis    TEXT NOT NULL,
+      n        BIGINT NOT NULL,
+      gramasi  DOUBLE PRECISION NOT NULL,
+      nominal  BIGINT NOT NULL,
+      PRIMARY KEY (cabang, provinsi, jenis)
+    )`,
+    `CREATE OR REPLACE FUNCTION ${q}.fn_rollup_user_insert() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    BEGIN
+      INSERT INTO ${q}.rollup_users (cabang, provinsi, users)
+      VALUES (COALESCE(NEW.cabang_toko, ''), NEW.provinsi, 1)
+      ON CONFLICT (cabang, provinsi) DO UPDATE SET users = ${q}.rollup_users.users + 1;
+      RETURN NULL;
+    END;
+    $$`,
+    `CREATE OR REPLACE FUNCTION ${q}.fn_rollup_user_delete() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    BEGIN
+      INSERT INTO ${q}.rollup_users (cabang, provinsi, users)
+      VALUES (COALESCE(OLD.cabang_toko, ''), OLD.provinsi, -1)
+      ON CONFLICT (cabang, provinsi) DO UPDATE SET users = ${q}.rollup_users.users - 1;
+      RETURN NULL;
+    END;
+    $$`,
+    `CREATE OR REPLACE FUNCTION ${q}.fn_rollup_user_move() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    BEGIN
+      INSERT INTO ${q}.rollup_users (cabang, provinsi, users)
+      VALUES (COALESCE(OLD.cabang_toko, ''), OLD.provinsi, -1)
+      ON CONFLICT (cabang, provinsi) DO UPDATE SET users = ${q}.rollup_users.users - 1;
+      INSERT INTO ${q}.rollup_users (cabang, provinsi, users)
+      VALUES (COALESCE(NEW.cabang_toko, ''), NEW.provinsi, 1)
+      ON CONFLICT (cabang, provinsi) DO UPDATE SET users = ${q}.rollup_users.users + 1;
 
-const LEDGER_UPSERT = `ON CONFLICT (cabang, provinsi, jenis) DO UPDATE SET
-  n = n + excluded.n, gramasi = gramasi + excluded.gramasi, nominal = nominal + excluded.nominal`;
+      INSERT INTO ${q}.rollup_ledger (cabang, provinsi, jenis, n, gramasi, nominal)
+      SELECT COALESCE(OLD.cabang_toko, ''), OLD.provinsi, jenis_aktivitas,
+             -COUNT(*), -SUM(gramasi), -SUM(nominal)
+      FROM ${q}.gold_transactions WHERE user_id = OLD.id GROUP BY jenis_aktivitas
+      ON CONFLICT (cabang, provinsi, jenis) DO UPDATE SET
+        n = ${q}.rollup_ledger.n + EXCLUDED.n,
+        gramasi = ${q}.rollup_ledger.gramasi + EXCLUDED.gramasi,
+        nominal = ${q}.rollup_ledger.nominal + EXCLUDED.nominal;
 
-/** Moves (sign 1) or removes (sign -1) all ledger totals of one customer under `row`'s branch and province. */
-const MOVE_LEDGER = (row, sign) => `
-  INSERT INTO rollup_ledger (cabang, provinsi, jenis, n, gramasi, nominal)
-  SELECT COALESCE(${row}.cabang_toko, ''), ${row}.provinsi, jenis_aktivitas,
-         ${sign} * COUNT(*), ${sign} * SUM(gramasi), ${sign} * SUM(nominal)
-  FROM gold_transactions WHERE user_id = ${row}.id GROUP BY jenis_aktivitas
-  ${LEDGER_UPSERT};`;
+      INSERT INTO ${q}.rollup_ledger (cabang, provinsi, jenis, n, gramasi, nominal)
+      SELECT COALESCE(NEW.cabang_toko, ''), NEW.provinsi, jenis_aktivitas,
+             COUNT(*), SUM(gramasi), SUM(nominal)
+      FROM ${q}.gold_transactions WHERE user_id = NEW.id GROUP BY jenis_aktivitas
+      ON CONFLICT (cabang, provinsi, jenis) DO UPDATE SET
+        n = ${q}.rollup_ledger.n + EXCLUDED.n,
+        gramasi = ${q}.rollup_ledger.gramasi + EXCLUDED.gramasi,
+        nominal = ${q}.rollup_ledger.nominal + EXCLUDED.nominal;
+      RETURN NULL;
+    END;
+    $$`,
+    `CREATE OR REPLACE FUNCTION ${q}.fn_rollup_ledger_insert() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    BEGIN
+      INSERT INTO ${q}.rollup_ledger (cabang, provinsi, jenis, n, gramasi, nominal)
+      SELECT COALESCE(cabang_toko, ''), provinsi, NEW.jenis_aktivitas, 1, NEW.gramasi, NEW.nominal
+      FROM ${q}.transaction_users WHERE id = NEW.user_id
+      ON CONFLICT (cabang, provinsi, jenis) DO UPDATE SET
+        n = ${q}.rollup_ledger.n + 1,
+        gramasi = ${q}.rollup_ledger.gramasi + EXCLUDED.gramasi,
+        nominal = ${q}.rollup_ledger.nominal + EXCLUDED.nominal;
+      RETURN NULL;
+    END;
+    $$`,
+    `DROP TRIGGER IF EXISTS trg_rollup_user_insert ON ${q}.transaction_users`,
+    `CREATE TRIGGER trg_rollup_user_insert AFTER INSERT ON ${q}.transaction_users FOR EACH ROW EXECUTE FUNCTION ${q}.fn_rollup_user_insert()`,
+    `DROP TRIGGER IF EXISTS trg_rollup_user_delete ON ${q}.transaction_users`,
+    `CREATE TRIGGER trg_rollup_user_delete AFTER DELETE ON ${q}.transaction_users FOR EACH ROW EXECUTE FUNCTION ${q}.fn_rollup_user_delete()`,
+    `DROP TRIGGER IF EXISTS trg_rollup_user_move ON ${q}.transaction_users`,
+    `CREATE TRIGGER trg_rollup_user_move AFTER UPDATE OF provinsi, cabang_toko ON ${q}.transaction_users
+     FOR EACH ROW WHEN (OLD.provinsi IS DISTINCT FROM NEW.provinsi OR OLD.cabang_toko IS DISTINCT FROM NEW.cabang_toko)
+     EXECUTE FUNCTION ${q}.fn_rollup_user_move()`,
+    `DROP TRIGGER IF EXISTS trg_rollup_ledger_insert ON ${q}.gold_transactions`,
+    `CREATE TRIGGER trg_rollup_ledger_insert AFTER INSERT ON ${q}.gold_transactions FOR EACH ROW EXECUTE FUNCTION ${q}.fn_rollup_ledger_insert()`,
+  ];
+}
 
-const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS rollup_users (
-    cabang   TEXT NOT NULL,
-    provinsi TEXT NOT NULL,
-    users    INTEGER NOT NULL,
-    PRIMARY KEY (cabang, provinsi)
-  ) WITHOUT ROWID;
-  CREATE TABLE IF NOT EXISTS rollup_ledger (
-    cabang   TEXT NOT NULL,
-    provinsi TEXT NOT NULL,
-    jenis    TEXT NOT NULL,
-    n        INTEGER NOT NULL,
-    gramasi  REAL NOT NULL,
-    nominal  INTEGER NOT NULL,
-    PRIMARY KEY (cabang, provinsi, jenis)
-  ) WITHOUT ROWID;
+export async function backfillRollups(client, txSchema) {
+  const q = `"${txSchema}"`;
+  await client.query(`DELETE FROM ${q}.rollup_users`);
+  await client.query(`DELETE FROM ${q}.rollup_ledger`);
+  await client.query(`
+    INSERT INTO ${q}.rollup_users (cabang, provinsi, users)
+    SELECT COALESCE(cabang_toko, ''), provinsi, COUNT(*) FROM ${q}.transaction_users GROUP BY 1, 2`);
+  await client.query(`
+    INSERT INTO ${q}.rollup_ledger (cabang, provinsi, jenis, n, gramasi, nominal)
+    SELECT COALESCE(u.cabang_toko, ''), u.provinsi, t.jenis_aktivitas, COUNT(*), SUM(t.gramasi), SUM(t.nominal)
+    FROM ${q}.gold_transactions t JOIN ${q}.transaction_users u ON u.id = t.user_id GROUP BY 1, 2, 3`);
+}
 
-  CREATE TRIGGER IF NOT EXISTS trg_rollup_user_insert AFTER INSERT ON transaction_users
-  BEGIN ${ADD_USER('NEW', 1)} END;
-  CREATE TRIGGER IF NOT EXISTS trg_rollup_user_delete AFTER DELETE ON transaction_users
-  BEGIN ${ADD_USER('OLD', -1)} END;
-  CREATE TRIGGER IF NOT EXISTS trg_rollup_user_move AFTER UPDATE OF provinsi, cabang_toko ON transaction_users
-  WHEN OLD.provinsi IS NOT NEW.provinsi OR OLD.cabang_toko IS NOT NEW.cabang_toko
-  BEGIN ${ADD_USER('OLD', -1)} ${ADD_USER('NEW', 1)} ${MOVE_LEDGER('OLD', -1)} ${MOVE_LEDGER('NEW', 1)} END;
-  CREATE TRIGGER IF NOT EXISTS trg_rollup_ledger_insert AFTER INSERT ON gold_transactions
-  BEGIN
-    INSERT INTO rollup_ledger (cabang, provinsi, jenis, n, gramasi, nominal)
-    SELECT COALESCE(cabang_toko, ''), provinsi, NEW.jenis_aktivitas, 1, NEW.gramasi, NEW.nominal
-    FROM transaction_users WHERE id = NEW.user_id
-    ${LEDGER_UPSERT};
-  END;
-`;
-
-const BACKFILL = `
-  INSERT INTO rollup_users (cabang, provinsi, users)
-  SELECT COALESCE(cabang_toko, ''), provinsi, COUNT(*) FROM transaction_users GROUP BY 1, 2;
-  INSERT INTO rollup_ledger (cabang, provinsi, jenis, n, gramasi, nominal)
-  SELECT COALESCE(u.cabang_toko, ''), u.provinsi, t.jenis_aktivitas, COUNT(*), SUM(t.gramasi), SUM(t.nominal)
-  FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id GROUP BY 1, 2, 3;
-`;
-
-// Created here, not in the base schema: some columns only exist after the column migrations.
-const INDEXES = `
-  CREATE INDEX IF NOT EXISTS idx_tu_kota_nocase ON transaction_users(
-    kota_kabupaten COLLATE NOCASE, kecamatan COLLATE NOCASE, status_jual, status_beli, transaksi_lama);
-  CREATE INDEX IF NOT EXISTS idx_tu_status ON transaction_users(status_jual, status_beli);
-  CREATE INDEX IF NOT EXISTS idx_gt_jenis_id ON gold_transactions(jenis_aktivitas); -- newest first per activity
-  CREATE INDEX IF NOT EXISTS idx_gt_waktu_cover ON gold_transactions(waktu_transaksi, jenis_aktivitas, nominal);
-  DROP INDEX IF EXISTS idx_gt_waktu; -- prefix of the covering index above
-`;
-
-/** Idempotent. On an existing database the totals are filled in once, from the data already there. */
-export function setupRollups(db) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rollup_users'").get();
-    db.exec(INDEXES);
-    db.exec(SCHEMA);
-    if (!exists) db.exec(BACKFILL);
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+/** Idempotent. On a fresh rollup table, backfills totals from existing rows once. */
+export async function setupRollups(client, txSchema) {
+  const exists = (await client.query(
+    `SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'rollup_users'`,
+    [txSchema],
+  )).rowCount > 0;
+  for (const stmt of buildRollupDdl(txSchema)) await client.query(stmt);
+  if (!exists) await backfillRollups(client, txSchema);
 }

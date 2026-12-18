@@ -1,10 +1,7 @@
-// Master orchestrator: bootstraps secrets & databases, then runs three isolated processes
+// Master orchestrator: bootstraps secrets, PostgreSQL schemas & initial credentials, then runs three isolated processes
 //   clusters/service.js     (127.0.0.1:9001)  Multi-Cluster Data Engine
 //   gateway/server.js       (:8080)           Public API Gateway
 //   dashboard/adminServer.js (:3000)          Admin Dashboard & Control Plane
-// and relays IPC between them:
-//   gateway   --telemetry/requests/policy:applied-->  master  -->  dashboard (SSE)
-//   dashboard --policy:update-->                      master  -->  gateway (hot reload)
 import { fork } from 'node:child_process';
 import { mkdirSync, writeFileSync, copyFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,9 +9,9 @@ import { randomBytes } from 'node:crypto';
 import { DATA_DIR, ROOT_DIR, CONFIG_DIR, POLICIES_PATH, ensureSecrets } from './shared/secrets.js';
 import { loadPolicies } from './shared/policies.js';
 
-const [major, minor] = process.versions.node.split('.').map(Number);
-if (major < 22 || (major === 22 && minor < 13)) {
-  console.error(`Node.js >= 22.13 required (node:sqlite without flags). Current: ${process.versions.node}`);
+const [major] = process.versions.node.split('.').map(Number);
+if (major < 20) {
+  console.error(`Node.js >= 20 required. Current: ${process.versions.node}`);
   process.exit(1);
 }
 
@@ -22,23 +19,22 @@ if (major < 22 || (major === 22 && minor < 13)) {
 
 mkdirSync(DATA_DIR, { recursive: true });
 ensureSecrets();
-// When the config dir is relocated (e.g. onto the persistent volume) seed it once from the image defaults,
-// so policy edits made in the dashboard survive restarts.
 if (!existsSync(POLICIES_PATH)) {
   mkdirSync(CONFIG_DIR, { recursive: true });
   copyFileSync(join(ROOT_DIR, 'config', 'policies.json'), POLICIES_PATH);
   console.log(`[main] policies.json seeded into ${CONFIG_DIR}`);
 }
-loadPolicies(); // fail fast on a broken policies.json
+loadPolicies();
 
-const { initAll, getDb, closeAll } = await import('./clusters/dbManager.js');
+const { initAll, getDb, closeAll, schemaOf } = await import('./clusters/dbManager.js');
 const { createUser, createApiKey } = await import('./shared/controlStore.js');
-initAll();
+await initAll();
 
-if (getDb('control').prepare('SELECT COUNT(*) AS n FROM admin_users').get().n === 0) {
+const adminCount = (await getDb('control').one(`SELECT COUNT(*) AS n FROM "${schemaOf('control')}".admin_users`)).n;
+if (adminCount === 0) {
   const password = process.env.ADMIN_PASSWORD || randomBytes(12).toString('base64url');
-  createUser({ username: process.env.ADMIN_USERNAME || 'admin', password, role: 'admin' });
-  const key = createApiKey({ label: 'Demo kasir app — Raja Emas Kebayoran Baru', cabangToko: 'Raja Emas Kebayoran Baru', scopes: ['frontoffice', 'transactions'] });
+  await createUser({ username: process.env.ADMIN_USERNAME || 'admin', password, role: 'admin' });
+  const key = await createApiKey({ label: 'Demo kasir app — Raja Emas Kebayoran Baru', cabangToko: 'Raja Emas Kebayoran Baru', scopes: ['frontoffice', 'transactions'] });
   const creds = {
     note: 'Generated on first run. Move these somewhere safe and delete this file.',
     dashboard: { url: 'http://127.0.0.1:3000', username: process.env.ADMIN_USERNAME || 'admin', password },
@@ -52,10 +48,10 @@ if (getDb('control').prepare('SELECT COUNT(*) AS n FROM admin_users').get().n ==
 
 if (process.env.SEED_DEMO === '1') {
   const { seedDemoData } = await import('./clusters/seed.js');
-  const seeded = seedDemoData();
+  const seeded = await seedDemoData();
   if (Object.keys(seeded).length) console.log('[main] demo data seeded:', seeded);
 }
-closeAll(); // children open their own connections
+await closeAll();
 
 /* ------------------------------------------------------------------ process supervision */
 
@@ -105,7 +101,6 @@ function start(name) {
 
   child.on('exit', (code, signal) => {
     if (shuttingDown) return;
-    // Exponential backoff, reset if the process had been healthy for a while.
     if (Date.now() - startedAt > 60_000) restarts[name] = 0;
     restarts[name]++;
     const delay = Math.min(30_000, 500 * 2 ** (restarts[name] - 1));

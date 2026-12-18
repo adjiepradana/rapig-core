@@ -5,9 +5,8 @@
 // Binds to 127.0.0.1 by default; expose it only behind a VPN / reverse proxy.
 import http from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getDb } from '../clusters/dbManager.js';
+import { initAll, getDb, closeAll, schemaOf } from '../clusters/dbManager.js';
 import { getSecrets } from '../shared/secrets.js';
 import { MAX_IMPORT_BYTES } from '../shared/limits.js';
 import { signJwt, verifyJwt } from '../shared/jwt.js';
@@ -34,11 +33,12 @@ const CSRF_HEADER = 'x-requested-with';
 const STATIC = {
   '/': 'index.html', '/index.html': 'index.html', '/style.css': 'style.css', '/app.js': 'app.js', '/fonts/fa-menu.woff2': 'fonts/fa-menu.woff2',
 };
-const CLEAR_DATASETS = ['frontoffice', 'backoffice', 'nasabah', 'semua']; // keep in sync with clusters/clear.js
+const CLEAR_DATASETS = ['frontoffice', 'backoffice', 'nasabah', 'semua'];
 const ASSETS = loadAssets(PUBLIC_DIR, STATIC);
 const CSP = "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
 const secrets = getSecrets();
 const loginLimiter = new SlidingWindowLimiter();
+const ctlTbl = (name) => `"${schemaOf('control')}".${name}`;
 
 class ApiError extends Error {
   constructor(status, message, details) { super(message); this.status = status; this.details = details; }
@@ -47,8 +47,8 @@ class ApiError extends Error {
 /* ------------------------------------------------------------------ live state (fed by IPC) */
 
 const sseClients = new Set();
-const telemetryHistory = [];   // last 180 snapshots (3 minutes)
-const requestLog = [];         // last 300 request lines
+const telemetryHistory = [];
+const requestLog = [];
 const serviceStatus = {};
 
 function broadcast(event, data) {
@@ -81,16 +81,19 @@ process.on('message', (msg) => {
   }
 });
 
-// Push gold-transaction analytics periodically while someone is watching.
 setInterval(async () => {
   if (!sseClients.size) return;
   try { broadcast('analytics', await clusterFetch('GET', '/internal/analytics/summary')); }
   catch (err) { broadcast('analytics-error', { message: err.message }); }
 }, 5000).unref();
 setInterval(() => { for (const res of sseClients) res.write(': ping\n\n'); }, 15000).unref();
-// A live stream must not outlive its session.
-setInterval(() => {
-  for (const res of sseClients) if (!sessionAlive(res.session)) { sseClients.delete(res); res.end(); }
+setInterval(async () => {
+  for (const res of sseClients) {
+    if (!(await sessionAlive(res.session).catch(() => false))) {
+      sseClients.delete(res);
+      res.end();
+    }
+  }
 }, 2000).unref();
 
 /* ------------------------------------------------------------------ helpers */
@@ -147,12 +150,12 @@ function parseCookies(header = '') {
   return out;
 }
 
-function session(req) {
+async function session(req) {
   const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   if (!token) return null;
   try {
     const p = verifyJwt(token, secrets.jwtSecret, { issuer: ISSUER });
-    return p.role === 'admin' && sessionAlive(p) ? p : null;
+    return p.role === 'admin' && (await sessionAlive(p)) ? p : null;
   } catch { return null; }
 }
 
@@ -162,14 +165,14 @@ const cookie = (value, maxAge) =>
 
 /* ------------------------------------------------------------------ import */
 
-const previews = new Map(); // username -> data fetched from an external API, waiting to be committed
+const previews = new Map();
 
 async function importBuffer(req, user, buffer, { commit, mapping, source }) {
   const params = new URLSearchParams({ commit: commit ? 1 : 0, ...(mapping ? { map: mapping } : {}) });
-  const out = await clusterFetch('POST', `/internal/import?${params}`, { raw: buffer, actor: user.sub, timeoutMs: 300_000 }); // 100 MB takes minutes
+  const out = await clusterFetch('POST', `/internal/import?${params}`, { raw: buffer, actor: user.sub, timeoutMs: 300_000 });
   if (commit) {
     const counts = Object.fromEntries(Object.entries(out.clusters).map(([k, v]) => [k, { inserted: v.inserted, updated: v.updated, skipped: v.skipped, failed: v.failed }]));
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_IMPORT', detail: {
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_IMPORT', detail: {
       file: source, sha256: createHash('sha256').update(buffer).digest('hex'), rows: out.totalRows, unclassified: out.unclassified, counts,
     } });
   }
@@ -179,27 +182,26 @@ async function importBuffer(req, user, buffer, { commit, mapping, source }) {
 /* ------------------------------------------------------------------ routes */
 
 async function api(req, res, path, query, user) {
-  const seg = path.split('/').filter(Boolean).slice(1); // drop "api"
+  const seg = path.split('/').filter(Boolean).slice(1);
   const [a, b, c] = seg;
   const M = req.method;
 
   if (a === 'me' && M === 'GET') return sendJson(res, 200, { username: user.sub, role: user.role, exp: user.exp });
 
   if (a === 'logout' && M === 'POST') {
-    revokeSession(user);
+    await revokeSession(user);
     return sendJson(res, 200, { ok: true }, { 'set-cookie': cookie('', 0) });
   }
 
-  // Change own password, or reset another account's. Always needs the current password of who is signed in.
   if (a === 'password' && M === 'POST') {
     if (!loginLimiter.hit(`password:${clientIp(req)}`, { windowMs: 60_000, max: 10 }).allowed) throw new ApiError(429, 'terlalu banyak percobaan, tunggu semenit');
     const { username, current, password } = await readJson(req, 4096);
-    const me = getDb('control').prepare('SELECT password_hash FROM admin_users WHERE username = ?').get(user.sub);
+    const me = await getDb('control').one(`SELECT password_hash FROM ${ctlTbl('admin_users')} WHERE LOWER(username) = LOWER($1)`, [user.sub]);
     if (!verifyPassword(String(current ?? ''), me?.password_hash)) throw new ApiError(403, 'password Anda saat ini salah');
     const target = String(username || user.sub);
-    try { if (!setPassword(target, password)) throw new ApiError(404, 'user not found'); }
+    try { if (!(await setPassword(target, password))) throw new ApiError(404, 'user not found'); }
     catch (err) { throw err instanceof ApiError ? err : new ApiError(422, err.message); }
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'PASSWORD_CHANGE', detail: { username: target } });
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'PASSWORD_CHANGE', detail: { username: target } });
     const own = target.toLowerCase() === user.sub.toLowerCase();
     return sendJson(res, 200, { ok: true, signedOut: own }, own ? { 'set-cookie': cookie('', 0) } : {});
   }
@@ -227,8 +229,8 @@ async function api(req, res, path, query, user) {
       }
       let saved;
       try { saved = savePolicies(body); } catch (err) { throw new ApiError(422, err.message, err.errors); }
-      process.send?.({ type: 'policy:update', policies: saved }); // master relays to the Gateway
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'POLICY_UPDATE', detail: { version: saved.version } });
+      process.send?.({ type: 'policy:update', policies: saved });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'POLICY_UPDATE', detail: { version: saved.version } });
       broadcast('policy', { version: saved.version, source: 'dashboard', savedBy: user.sub });
       return sendJson(res, 200, saved);
     }
@@ -242,58 +244,59 @@ async function api(req, res, path, query, user) {
     const params = [];
     for (const col of ['category', 'cluster', 'actor']) {
       const v = query.get(col);
-      if (v) { where.push(`${col} = ?`); params.push(v); }
+      if (v) { params.push(v); where.push(`${col} = $${params.length}`); }
     }
     if (query.get('errors') === '1') where.push('status >= 400');
-    const rows = getDb('control').prepare(
-      `SELECT * FROM audit_logs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`,
-    ).all(...params, limit);
+    params.push(limit);
+    const rows = await getDb('control').all(
+      `SELECT * FROM ${ctlTbl('audit_logs')} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT $${params.length}`,
+      params,
+    );
     return sendJson(res, 200, { data: rows });
   }
 
   if (a === 'keys') {
-    if (!b && M === 'GET') return sendJson(res, 200, { data: listApiKeys() });
+    if (!b && M === 'GET') return sendJson(res, 200, { data: await listApiKeys() });
     if (!b && M === 'POST') {
       const body = await readJson(req);
       let created;
-      try { created = createApiKey({ label: body.label, cabangToko: body.cabang_toko, scopes: body.scopes }); }
+      try { created = await createApiKey({ label: body.label, cabangToko: body.cabang_toko, scopes: body.scopes }); }
       catch (err) { throw new ApiError(422, err.message); }
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_CREATE', detail: { keyId: created.keyId, cabang: created.cabangToko, scopes: created.scopes } });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_CREATE', detail: { keyId: created.keyId, cabang: created.cabangToko, scopes: created.scopes } });
       return sendJson(res, 201, { ...created, notice: 'Store apiKey and hmacSecret now — they are never shown again.' });
     }
     if (b && c === 'revoke' && M === 'POST') {
-      const ok = revokeApiKey(Number(b));
+      const ok = await revokeApiKey(Number(b));
       if (!ok) throw new ApiError(404, 'key not found or already revoked');
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_REVOKE', detail: { id: Number(b) } });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_REVOKE', detail: { id: Number(b) } });
       return sendJson(res, 200, { ok: true });
     }
   }
 
   if (a === 'users') {
-    if (!b && M === 'GET') return sendJson(res, 200, { data: listUsers() });
+    if (!b && M === 'GET') return sendJson(res, 200, { data: await listUsers() });
     if (!b && M === 'POST') {
       const body = await readJson(req);
       let created;
-      try { created = createUser(body); } catch (err) {
-        throw new ApiError(/UNIQUE/.test(err.message) ? 409 : 422, /UNIQUE/.test(err.message) ? 'username already exists' : err.message);
+      try { created = await createUser(body); } catch (err) {
+        throw new ApiError(err?.code === '23505' ? 409 : 422, err?.code === '23505' ? 'username already exists' : err.message);
       }
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'USER_CREATE', detail: { username: created.username, role: created.role } });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'USER_CREATE', detail: { username: created.username, role: created.role } });
       return sendJson(res, 201, created);
     }
     if (b && (c === 'disable' || c === 'enable') && M === 'POST') {
-      const self = getDb('control').prepare('SELECT id FROM admin_users WHERE username = ?').get(user.sub);
+      const self = await getDb('control').one(`SELECT id FROM ${ctlTbl('admin_users')} WHERE LOWER(username) = LOWER($1)`, [user.sub]);
       if (c === 'disable' && Number(b) === self.id) throw new ApiError(422, 'tidak bisa menonaktifkan akun yang sedang dipakai');
-      if (!setUserDisabled(Number(b), c === 'disable')) throw new ApiError(404, 'user not found');
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: `USER_${c.toUpperCase()}`, detail: { id: Number(b) } });
+      if (!(await setUserDisabled(Number(b), c === 'disable'))) throw new ApiError(404, 'user not found');
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: `USER_${c.toUpperCase()}`, detail: { id: Number(b) } });
       return sendJson(res, 200, { ok: true });
     }
   }
 
-  // Delete data. Always re-checks the signed-in admin's password and a typed confirmation; never exposed by the gateway.
   if (a === 'data-clear' && !b) {
     const dataset = query.get('dataset') ?? '';
     if (!CLEAR_DATASETS.includes(dataset) && M === 'GET') throw new ApiError(422, `dataset harus salah satu dari ${CLEAR_DATASETS.join(', ')}`);
-    if (M === 'GET') { // how many rows would go
+    if (M === 'GET') {
       return sendJson(res, 200, await clusterFetch('POST', `/internal/clear?${new URLSearchParams({ dataset, dry: 1 })}`, { actor: user.sub }));
     }
     if (M !== 'POST') throw new ApiError(405, 'method not allowed');
@@ -301,21 +304,20 @@ async function api(req, res, path, query, user) {
     const body = await readJson(req, 4096);
     if (!CLEAR_DATASETS.includes(body.dataset)) throw new ApiError(422, `dataset harus salah satu dari ${CLEAR_DATASETS.join(', ')}`);
     if (!loginLimiter.hit(`clear:${user.sub}`, { windowMs: 60_000, max: 5 }).allowed) throw new ApiError(429, 'terlalu banyak percobaan, tunggu semenit');
-    const me = getDb('control').prepare('SELECT password_hash FROM admin_users WHERE username = ? AND disabled = 0').get(user.sub);
+    const me = await getDb('control').one(`SELECT password_hash FROM ${ctlTbl('admin_users')} WHERE LOWER(username) = LOWER($1) AND disabled = 0`, [user.sub]);
     const passwordOk = await verifyPasswordAsync(String(body.password ?? ''), me?.password_hash);
     const confirmOk = body.confirm === `HAPUS ${String(body.dataset).toUpperCase()}`;
     if (!passwordOk || !confirmOk) {
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR_DENIED', detail: { dataset: body.dataset, reason: passwordOk ? 'confirmation' : 'password' } });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR_DENIED', detail: { dataset: body.dataset, reason: passwordOk ? 'confirmation' : 'password' } });
       throw new ApiError(403, passwordOk ? `ketik persis "HAPUS ${String(body.dataset).toUpperCase()}" untuk mengonfirmasi` : 'password salah');
     }
     const backup = body.backup !== false;
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR_START', detail: { dataset: body.dataset, backup } });
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR_START', detail: { dataset: body.dataset, backup } });
     const out = await clusterFetch('POST', `/internal/clear?${new URLSearchParams({ dataset: body.dataset, backup: backup ? 1 : 0 })}`, { actor: user.sub, timeoutMs: 300_000 });
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR', detail: { dataset: body.dataset, deleted: out.deleted, backup: out.backup } });
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR', detail: { dataset: body.dataset, deleted: out.deleted, backup: out.backup } });
     return sendJson(res, 200, out);
   }
 
-  // Download: ?dataset=frontoffice|backoffice|nasabah|transaksi|semua&format=csv|json[&sensitive=1]
   if (a === 'export' && !b && M === 'GET') {
     const dataset = query.get('dataset') ?? '';
     const format = query.get('format') === 'json' ? 'json' : 'csv';
@@ -323,7 +325,7 @@ async function api(req, res, path, query, user) {
     if (dataset === 'semua' && format === 'csv') throw new ApiError(422, 'export semua data hanya dalam format JSON');
     const out = await clusterFetch('GET', `/internal/export?${new URLSearchParams({ dataset, sensitive: sensitive ? 1 : 0 })}`, { actor: user.sub, timeoutMs: 120_000 });
     const rows = Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.length]));
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_EXPORT', detail: { dataset, format, sensitive, rows } });
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_EXPORT', detail: { dataset, format, sensitive, rows } });
     const body = format === 'json' ? JSON.stringify(out, null, 2) : toCsv(out[dataset]);
     res.writeHead(200, {
       'content-type': format === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8',
@@ -333,7 +335,6 @@ async function api(req, res, path, query, user) {
     return res.end(body);
   }
 
-  // Bulk upload of a data file (see parsers.js for the formats); ?commit=1 writes, otherwise preview only.
   if (a === 'import' && !b && M === 'POST') {
     const buffer = await readRaw(req, MAX_IMPORT_BYTES);
     return sendJson(res, 200, await importBuffer(req, user, buffer, {
@@ -341,7 +342,6 @@ async function api(req, res, path, query, user) {
     }));
   }
 
-  // Pull from an external API. The preview keeps what it fetched, so commit imports exactly that.
   if (a === 'import-api' && !b && M === 'POST') {
     const { url, headers, path, pageParam, mapping, previewId } = await readJson(req, 64 * 1024);
     const map = mapping ? JSON.stringify(mapping) : null;
@@ -360,16 +360,15 @@ async function api(req, res, path, query, user) {
     const id = randomUUID();
     const timer = setTimeout(() => previews.delete(user.sub), 15 * 60_000).unref();
     previews.set(user.sub, { id, timer, buffer: pulled.buffer, map, source: pulled.source });
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_PULL', detail: { source: pulled.source, pages: pulled.pages, rows: out.totalRows } });
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_PULL', detail: { source: pulled.source, pages: pulled.pages, rows: out.totalRows } });
     return sendJson(res, 200, { ...out, previewId: id, pages: pulled.pages });
   }
 
-  // Data browser: /api/data/{cluster}/... -> cluster service (as admin, audited by the cluster)
   if (a === 'data' && CLUSTERS.includes(b)) {
     const rest = seg.slice(2).map(encodeURIComponent).join('/');
     const body = ['POST', 'PUT', 'PATCH'].includes(M) ? await readJson(req) : undefined;
     const out = await clusterFetch(M, `/${b}/${rest}${query.size ? '?' + query : ''}`, { body, actor: user.sub });
-    if (M !== 'GET') adminAudit({ actor: user.sub, ip: clientIp(req), action: `DATA_${M}`, detail: { cluster: b, path: rest } });
+    if (M !== 'GET') await adminAudit({ actor: user.sub, ip: clientIp(req), action: `DATA_${M}`, detail: { cluster: b, path: rest } });
     return sendJson(res, M === 'POST' ? 201 : 200, out);
   }
 
@@ -394,7 +393,6 @@ async function handle(req, res) {
     }
     if (!path.startsWith('/api/')) throw new ApiError(404, 'not found');
 
-    // CSRF: mutating requests must carry a custom header (cannot be set cross-site without CORS).
     if (req.method !== 'GET' && req.headers[CSRF_HEADER] !== 'rapig-core-dashboard') throw new ApiError(403, 'missing CSRF header');
 
     if (path === '/api/login' && req.method === 'POST') {
@@ -405,20 +403,24 @@ async function handle(req, res) {
         throw new ApiError(429, 'too many login attempts, wait a minute');
       }
       const row = typeof username === 'string'
-        ? getDb('control').prepare('SELECT * FROM admin_users WHERE username = ? AND disabled = 0').get(username) : undefined;
+        ? await getDb('control').one(`SELECT * FROM ${ctlTbl('admin_users')} WHERE LOWER(username) = LOWER($1) AND disabled = 0`, [username])
+        : undefined;
       const ok = await verifyPasswordAsync(String(password ?? ''), row?.password_hash);
       if (!row || !ok || row.role !== 'admin') {
-        getDb('control').prepare(`INSERT INTO audit_logs (category, actor, actor_type, ip, method, path, status, detail)
-                                  VALUES ('auth', ?, 'dashboard', ?, 'POST', '/api/login', 401, 'login failed')`).run(String(username ?? ''), ip);
+        await getDb('control').run(
+          `INSERT INTO ${ctlTbl('audit_logs')} (category, actor, actor_type, ip, method, path, status, detail)
+           VALUES ('auth', $1, 'dashboard', $2, 'POST', '/api/login', 401, 'login failed')`,
+          [String(username ?? ''), ip],
+        );
         throw new ApiError(401, 'invalid credentials');
       }
-      getDb('control').prepare('UPDATE admin_users SET last_login_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
-      adminAudit({ actor: row.username, ip, action: 'LOGIN' });
+      await getDb('control').run(`UPDATE ${ctlTbl('admin_users')} SET last_login_at = $1 WHERE id = $2`, [new Date().toISOString(), row.id]);
+      await adminAudit({ actor: row.username, ip, action: 'LOGIN' });
       const token = signJwt({ iss: ISSUER, sub: row.username, sv: row.session_version, role: row.role }, secrets.jwtSecret, { expiresInSec: SESSION_TTL });
       return sendJson(res, 200, { username: row.username, role: row.role }, { 'set-cookie': cookie(token, SESSION_TTL) });
     }
 
-    const user = session(req);
+    const user = await session(req);
     if (!user) throw new ApiError(401, 'login required');
     await api(req, res, path, query, user);
   } catch (err) {
@@ -431,6 +433,7 @@ async function handle(req, res) {
   }
 }
 
+await initAll();
 const server = http.createServer(handle);
 server.headersTimeout = 10_000;
 server.listen(PORT, HOST, () => {
@@ -440,8 +443,8 @@ server.listen(PORT, HOST, () => {
 
 function shutdown() {
   for (const res of sseClients) res.end();
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 3000).unref();
+  server.close(async () => { await closeAll(); process.exit(0); });
+  setTimeout(async () => { await closeAll(); process.exit(0); }, 3000).unref();
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

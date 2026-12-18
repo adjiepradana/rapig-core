@@ -1,16 +1,19 @@
 {
   "name": "rapig-core",
   "version": "1.0.0",
-  "description": "rapig-core — API Gateway & Multi-Cluster Database (zero-dependency native Node.js)",
+  "description": "rapig-core — API Gateway & Multi-Cluster Database (PostgreSQL)",
   "type": "module",
   "private": true,
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node main.js",
+    "start": "node --env-file-if-exists=.env main.js",
+    "migrate:sqlite": "node --env-file-if-exists=.env scripts/migrate-sqlite-to-postgres.js",
     "demo": "node scripts/demo-client.js",
-    "test": "node --test"
+    "test": "node --env-file-if-exists=.env --test"
   },
-  "dependencies": {}
+  "dependencies": {
+    "pg": "^8.20.0"
+  }
 }

@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: rapig-core-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PGDATABASE:-rapig_core}
+      POSTGRES_USER: ${PGUSER:-rapig}
+      POSTGRES_PASSWORD: ${PGPASSWORD:?Set PGPASSWORD in .env}
+    ports:
+      - "${PGPORT:-5433}:5432"
+    volumes:
+      - rapig_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-rapig} -d ${PGDATABASE:-rapig_core}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  rapig_pgdata:

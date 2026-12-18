@@ -71,24 +71,28 @@ export function pagination(query, { defLimit = 50, maxLimit = 500 } = {}) {
 }
 
 /**
- * Builds a WHERE clause from exact-match filters present in the querystring.
- * Column names come from the allowlist only; values are always bound parameters.
+ * Builds a parameterized PostgreSQL WHERE clause from exact-match filters in the querystring.
+ * Column names come from the allowlist only; values are always bound parameters ($1, $2, ...).
  */
 export function buildWhere(query, exactCols, { like = null, extra = [] } = {}) {
   const clauses = [];
-  const params = {};
+  const params = [];
+  const push = (val) => { params.push(val); return `$${params.length}`; };
   for (const col of exactCols) {
     const v = query.get(col);
-    if (v !== null && v !== '') { clauses.push(`${col} = :${col}`); params[col] = v; }
+    if (v !== null && v !== '') clauses.push(`${col} = ${push(v)}`);
   }
   if (like) {
     const q = query.get('q');
     if (q) {
-      clauses.push(`(${like.map((c) => `${c} LIKE :q ESCAPE '\\'`).join(' OR ')})`);
-      params.q = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
+      const p = push(`%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`);
+      clauses.push(`(${like.map((c) => `${c} ILIKE ${p} ESCAPE '\\'`).join(' OR ')})`);
     }
   }
-  for (const [sql, p] of extra) { clauses.push(sql); Object.assign(params, p); }
+  for (const [sqlOrFn, ...vals] of extra) {
+    const placeholders = vals.map(push);
+    clauses.push(typeof sqlOrFn === 'function' ? sqlOrFn(...placeholders) : sqlOrFn);
+  }
   return { where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
 }
 
@@ -97,6 +101,6 @@ export const parseId = (s) => {
   return Number(s);
 };
 
-export const isUniqueViolation = (err) => /UNIQUE constraint failed/i.test(err?.message ?? '');
+export const isUniqueViolation = (err) => err?.code === '23505';
 
 export const nowIso = () => new Date().toISOString();
