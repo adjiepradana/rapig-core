@@ -303,7 +303,7 @@
           <form id="key-create" class="form-grid">
             <label>Label <input name="label" required placeholder="Aplikasi kasir cabang …"></label>
             <label>Cabang toko (binding) <input name="cabang_toko" list="dl-cabang" placeholder="kosongkan = semua cabang"></label>
-            <fieldset class="check-group"><legend>Cakupan klaster</legend>
+            <fieldset class="check-group"><legend>Cakupan data</legend>
               <label class="check"><input type="checkbox" name="scopes" value="karyawan" checked> karyawan</label>
               <label class="check"><input type="checkbox" name="scopes" value="transactions" checked> transactions</label>
             </fieldset>
@@ -328,7 +328,7 @@
             <form id="user-create" class="form-grid">
               <label>Username <input name="username" required></label>
               <label>Password (min. 10) <input name="password" type="password" minlength="10" required></label>
-              <label>Peran <select name="role"><option value="karyawan">karyawan (data karyawan saja)</option><option value="admin">admin (semua klaster + dashboard)</option></select></label>
+              <label>Peran <select name="role"><option value="karyawan">karyawan (data karyawan saja)</option><option value="admin">admin (semua data + dashboard)</option></select></label>
               <div class="actions"><button class="btn primary">Tambah</button></div>
             </form>
           </div>
@@ -348,7 +348,7 @@
           <div class="row-between"><h3>Audit log</h3>
             <form id="audit-filters" class="filters-inline">
               <select name="category"><option value="">Semua kategori</option><option value="gateway">gateway</option><option value="admin">admin</option><option value="auth">auth</option></select>
-              <select name="cluster"><option value="">Semua klaster</option><option>karyawan</option><option>transactions</option></select>
+              <select name="cluster"><option value="">Semua data</option><option>karyawan</option><option>transactions</option></select>
               <label class="check"><input type="checkbox" name="errors" value="1"> status ≥ 400</label>
               <button class="btn">Muat</button>
             </form>

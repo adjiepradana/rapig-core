@@ -158,7 +158,7 @@ Yang perlu dipastikan:
 
 ## Alur request di Gateway
 
-`IP whitelist → jam operasional → rate limit per IP → batas unggah (413) → autentikasi → RBAC klaster (403) → nonce anti-replay (409) → rate limit per identitas (429) → proxy dengan AbortSignal.timeout (504) → token bucket egress → audit log + telemetri SSE`
+`IP whitelist → jam operasional → rate limit per IP → batas unggah (413) → autentikasi → RBAC kelompok data (403) → nonce anti-replay (409) → rate limit per identitas (429) → proxy dengan AbortSignal.timeout (504) → token bucket egress → audit log + telemetri SSE`
 
 **Hemat bandwidth:** kirim `Accept-Encoding: gzip` agar respons ≥ 1 KB dikompresi (kebanyakan HTTP client, termasuk `fetch` dan OkHttp, sudah melakukannya otomatis). Pakai juga koneksi keep-alive.
 
@@ -180,7 +180,7 @@ Semua aplikasi lain berbicara ke **satu pintu**: gateway (`:8080`). Gateway meme
 2. **Buat API key** untuk aplikasi yang akan memanggil: dashboard → menu **Akses** (*API Key & Pengguna*) → *Buat API key cabang*. Isi:
    - *Label*: nama aplikasi (mis. `Aplikasi kasir Bandung`).
    - *Cabang*: isi bila key milik satu cabang. Key bercabang hanya melihat dan mengubah data cabangnya sendiri; kosongkan untuk aplikasi pusat.
-   - *Scope*: klaster yang boleh dipanggil. Pilih `karyawan` dan/atau `transactions`.
+   - *Scope*: kelompok data yang boleh dipanggil. Pilih `karyawan` dan/atau `transactions`.
    - Klik *Buat kunci*. Untuk akun JWT (admin atau karyawan), pakai *Tambah pengguna* di halaman yang sama.
 3. **Salin `apiKey` dan `hmacSecret`**. Keduanya hanya tampil **sekali**. Kehilangan secret berarti harus membuat key baru.
 4. **Tes koneksi** tanpa kredensial: `curl http://127.0.0.1:8080/health` → `{"status":"ok",...}` (alias `/healthz`).
@@ -199,12 +199,12 @@ Untuk produksi: pasang di belakang HTTPS (`TLS_KEY_PATH` + `TLS_CERT_PATH`, atau
 |---|---|---|
 | Untuk | aplikasi cabang / aplikasi lain (server ke server) | admin dan sistem pusat |
 | Didapat dari | dashboard → Akses | `POST /auth/token` dengan username + password admin |
-| Klaster | sesuai scope key; `karyawan` hanya yang punya cabang | semua klaster sesuai role; **satu-satunya** cara ke karyawan tanpa cabang dan `data_sensitif` |
+| Kelompok data | sesuai scope key; `karyawan` hanya yang punya cabang | semua kelompok data sesuai role; **satu-satunya** cara ke karyawan tanpa cabang dan `data_sensitif` |
 | Masa berlaku | sampai dicabut | 1 jam |
-| `X-Timestamp` + `X-Nonce` | **wajib**, plus `X-Signature` | wajib untuk klaster dengan `requireNonce` (bawaan: semua) |
+| `X-Timestamp` + `X-Nonce` | **wajib**, plus `X-Signature` | wajib untuk kelompok data dengan `requireNonce` (bawaan: semua) |
 | Terikat cabang | ya, bila key dibuat dengan cabang | tidak |
 
-Tanpa kredensial, gateway menjawab `401 UNAUTHENTICATED`. Kredensial benar tetapi klaster di luar scope → `403`.
+Tanpa kredensial, gateway menjawab `401 UNAUTHENTICATED`. Kredensial benar tetapi kelompok data di luar scope → `403`.
 
 ### 3. Menandatangani request (API key + HMAC)
 
@@ -298,7 +298,7 @@ Login dibatasi 10 percobaan/menit per IP dan 20/menit per username. Ambil token 
 
 Daftar selalu berbentuk `{ "data": [...], "total": N, "limit": L, "offset": O }`. Satu data: `{ "data": {...} }`. `limit` bawaan 50 (maks. 500; riwayat transaksi 100/1000), `offset` untuk halaman berikutnya.
 
-| Klaster | Endpoint |
+| Kelompok data | Endpoint |
 |---|---|
 | karyawan | `GET/POST /karyawan/employees`, `GET/PATCH/DELETE /karyawan/employees/:id` (DELETE = nonaktifkan; `?permanen=1` khusus admin = hapus), `GET /karyawan/stats?group_by=divisi\|jabatan\|kategori_jabatan\|cabang_toko\|perusahaan\|provinsi\|kota\|kecamatan\|matrix` (tiap baris berisi `total`, `aktif`, `per_jabatan`). Filter: kolom yang sama, `status_aktif`, `q`. `?include_sensitive=1` (khusus admin) mendekripsi `data_sensitif` |
 | transactions | `GET/POST /transactions/users` (POST = pendaftaran + log `HANYA_DAFTAR`), `GET/PATCH /transactions/users/:id`, `GET /transactions/users/:id/transactions`, `GET/POST /transactions/records` (`JUAL_EMAS`/`BELI_EMAS`), `GET /transactions/stats`, `GET /transactions/audit[/verify]` (khusus admin) |
@@ -354,18 +354,18 @@ Semua error berbentuk:
 | 400 | `BAD_PATH`, `BAD_NONCE`, `NONCE_REQUIRED`, `INVALID_JSON` | Path berisi `..` atau garis miring ter-encode; nonce/timestamp tidak ada atau salah format; body bukan JSON |
 | 401 | `UNAUTHENTICATED`, `INVALID_API_KEY`, `INVALID_TOKEN`, `SESSION_REVOKED`, `INVALID_CREDENTIALS` | Tidak ada/salah/dicabut kredensial. Token kedaluwarsa → login ulang |
 | 401 | `SIGNATURE_REQUIRED`, `BAD_SIGNATURE`, `STALE_REQUEST` | Header tanda tangan kurang; tanda tangan tidak cocok (cek kanonik, byte body, secret); jam selisih > 5 menit |
-| 403 | `AUTH_METHOD_NOT_ALLOWED`, `SCOPE_FORBIDDEN`, `FORBIDDEN` | Klaster tidak menerima jenis kredensial itu, key tidak punya scope, atau data milik cabang lain |
-| 403 | `IP_NOT_ALLOWED`, `OUTSIDE_OPERATING_HOURS` | Whitelist IP atau jam operasional klaster (Kebijakan) |
+| 403 | `AUTH_METHOD_NOT_ALLOWED`, `SCOPE_FORBIDDEN`, `FORBIDDEN` | Kelompok data tidak menerima jenis kredensial itu, key tidak punya scope, atau data milik cabang lain |
+| 403 | `IP_NOT_ALLOWED`, `OUTSIDE_OPERATING_HOURS` | Whitelist IP atau jam operasional kelompok data (Kebijakan) |
 | 404 | `NOT_FOUND`, `UNKNOWN_CLUSTER` | Rute atau data tidak ada. Untuk key bercabang, nasabah dan transaksi milik cabang lain juga dijawab 404 |
 | 405 | `METHOD_NOT_ALLOWED` | Mis. mengubah ledger |
 | 410 | `ENDPOINT_MERGED` | Alamat lama `/api/frontoffice` atau `/api/backoffice`; pakai `/api/karyawan` |
 | 409 | `REPLAY_DETECTED`, `DUPLICATE_PHONE`, `DUPLICATE_NIP` | Nonce dipakai ulang; nomor telepon atau NIP sudah terdaftar |
-| 413 | `PAYLOAD_TOO_LARGE`, `IMPORT_TOO_MANY_ROWS` | Body melebihi batas klaster (bawaan 1 MB); impor API maks. 1000 baris |
+| 413 | `PAYLOAD_TOO_LARGE`, `IMPORT_TOO_MANY_ROWS` | Body melebihi batas kelompok data (bawaan 1 MB); impor API maks. 1000 baris |
 | 422 | `VALIDATION_FAILED` | Field salah; rinciannya di `error.details` |
 | 429 | `RATE_LIMITED` | Terlalu sering; tunggu sebanyak header `Retry-After` (detik) |
-| 502 / 503 / 504 | `BAD_GATEWAY`, `CLUSTER_DISABLED`, `DB_BUSY`, `UPSTREAM_TIMEOUT` | Engine tidak tersedia, klaster dimatikan lewat Kebijakan, database sibuk, atau lewat batas waktu (karyawan 10 detik, transactions 3 detik) |
+| 502 / 503 / 504 | `BAD_GATEWAY`, `CLUSTER_DISABLED`, `DB_BUSY`, `UPSTREAM_TIMEOUT` | Engine tidak tersedia, kelompok data dimatikan lewat Kebijakan, database sibuk, atau lewat batas waktu (karyawan 10 detik, transactions 3 detik) |
 
-**Rate limit** diterapkan tiga lapis: per IP (bawaan 600/menit), per identitas per klaster (karyawan 300, transactions 600 per menit), dan login. Sisa kuota ada di header `X-RateLimit-Ip-Remaining` dan `X-RateLimit-Cluster-Remaining`. Semua angka bisa diubah di dashboard → Kebijakan tanpa restart. Di belakang proxy, pastikan `RAPIG_TRUST_PROXY=1` agar yang dihitung IP klien, bukan IP proxy.
+**Rate limit** diterapkan tiga lapis: per IP (bawaan 600/menit), per identitas per kelompok data (karyawan 300, transactions 600 per menit), dan login. Sisa kuota ada di header `X-RateLimit-Ip-Remaining` dan `X-RateLimit-Cluster-Remaining`. Semua angka bisa diubah di dashboard → Kebijakan tanpa restart. Di belakang proxy, pastikan `RAPIG_TRUST_PROXY=1` agar yang dihitung IP klien, bukan IP proxy.
 
 **Kompresi.** Kirim `Accept-Encoding: gzip`; respons ≥ 1 KB dikompres. Gunakan koneksi keep-alive.
 
@@ -381,7 +381,7 @@ Siapa melihat apa:
 | API key terikat cabang | cabangnya sendiri |
 | API key tanpa cabang | semua yang punya `cabang_toko`; karyawan tanpa cabang (kantor pusat) tidak terlihat |
 
-**Kebijakan** klaster `karyawan` mengikuti aturan frontoffice lama, termasuk jam operasional 08.00–21.00. Whitelist IP backoffice lama menjadi *IP whitelist khusus pengguna JWT*, jadi data kantor pusat tetap hanya bisa dibuka lewat API dari jaringan kantor. `policies.json` lama diubah otomatis saat dibaca. Jam operasional dan whitelist ini tidak berlaku untuk dashboard.
+**Kebijakan** kelompok data `karyawan` mengikuti aturan frontoffice lama, termasuk jam operasional 08.00–21.00. Whitelist IP backoffice lama menjadi *IP whitelist khusus pengguna JWT*, jadi data kantor pusat tetap hanya bisa dibuka lewat API dari jaringan kantor. `policies.json` lama diubah otomatis saat dibaca. Jam operasional dan whitelist ini tidak berlaku untuk dashboard.
 
 ## Import & export database
 
@@ -411,7 +411,7 @@ Dashboard → menu **Data** → *Tarik dari API*. Isi URL, header autentikasi (b
 
 ## API Nasabah
 
-Alias `/api/nasabah` mengikuti kebijakan dan scope klaster `transactions` (API key + HMAC atau JWT, wajib `X-Timestamp` + `X-Nonce`).
+Alias `/api/nasabah` mengikuti kebijakan dan scope kelompok data `transactions` (API key + HMAC atau JWT, wajib `X-Timestamp` + `X-Nonce`).
 
 | Method & path | Fungsi |
 |---|---|
@@ -530,13 +530,13 @@ Alasannya: API key dan HMAC secret adalah kredensial penuh untuk cabang itu. Kal
 2. **Simpan secret di environment / secret manager** (`RAPIG_API_KEY`, `RAPIG_HMAC_SECRET`), bukan di kode atau repositori.
 3. **Pakai HTTPS** ke gateway. Tanpa TLS, kredensial dan data nasabah lewat sebagai teks biasa.
 4. **Sinkronkan jam server** dengan NTP (toleransi 5 menit).
-5. **Whitelist IP** server aplikasi Anda di dashboard → Kebijakan → klaster yang dipakai (kosong berarti semua IP boleh).
+5. **Whitelist IP** server aplikasi Anda di dashboard → Kebijakan → kelompok data yang dipakai (kosong berarti semua IP boleh).
 6. **Atur timeout klien** sedikit di atas batas gateway (≥ 15 detik) dan aktifkan **keep-alive** + **gzip**.
 7. **Tangani error** sesuai tabel kode: perbaiki sendiri untuk `4xx` (jangan diulang), ulangi dengan jeda untuk `429`/`502`/`503`/`504`.
 
 ### Pola pemakaian
 
-**Membaca semua data (sinkronisasi ke sistem Anda).** Daftar dipaginasi dengan `limit`/`offset`; ulangi sampai habis. Untuk pembaruan berkala, saring dengan filter yang tersedia (mis. `kota`, `transaksi=ya`) dan jangan menarik ulang semuanya setiap menit: batas per IP 600 request/menit dan batas per klaster berlaku.
+**Membaca semua data (sinkronisasi ke sistem Anda).** Daftar dipaginasi dengan `limit`/`offset`; ulangi sampai habis. Untuk pembaruan berkala, saring dengan filter yang tersedia (mis. `kota`, `transaksi=ya`) dan jangan menarik ulang semuanya setiap menit: batas per IP 600 request/menit dan batas per kelompok data berlaku.
 
 ```python
 from rapig_client import rapig, paginate      # salin scripts/rapig-client.py ke proyek Anda sebagai rapig_client.py
@@ -562,8 +562,8 @@ ringkasan = rapig("GET", "/api/nasabah/cluster?group_by=kecamatan")   # jumlah p
 | `401 BAD_SIGNATURE` | Kanonik tidak sama persis: body yang dikirim berbeda dari yang ditandatangani, query string berbeda urutan, `\n` di akhir kanonik, atau secret salah salin (jangan didekode dari hex) |
 | `401 STALE_REQUEST` | Jam server aplikasi melenceng > 5 menit, atau `X-Timestamp` dalam detik (harus **milidetik**) |
 | `409 REPLAY_DETECTED` | Nonce dipakai ulang; buat nonce baru di setiap request dan setiap retry |
-| `403 AUTH_METHOD_NOT_ALLOWED` | Klaster itu tidak menerima jenis kredensial yang dipakai (Kebijakan → metode autentikasi) |
-| `403 SCOPE_FORBIDDEN` | Key tidak punya scope untuk klaster itu; buat key baru dengan scope yang benar |
+| `403 AUTH_METHOD_NOT_ALLOWED` | Kelompok data itu tidak menerima jenis kredensial yang dipakai (Kebijakan → metode autentikasi) |
+| `403 SCOPE_FORBIDDEN` | Key tidak punya scope untuk kelompok data itu; buat key baru dengan scope yang benar |
 | `403 IP_NOT_ALLOWED` / `OUTSIDE_OPERATING_HOURS` | Whitelist IP atau jam operasional di Kebijakan |
 | `429` padahal aplikasi sepi | Di belakang proxy tanpa `RAPIG_TRUST_PROXY=1`, semua klien terhitung satu IP |
 | `404` untuk data yang pasti ada | Key terikat cabang lain; data cabang lain tidak terlihat |

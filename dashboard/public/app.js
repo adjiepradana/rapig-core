@@ -253,7 +253,7 @@ class LiveChart {
 let charts;
 function initCharts() {
   charts = [
-    new LiveChart($('#chart-rps'), { title: 'Request per detik', subtitle: 'per klaster, 3 menit terakhir', valueOf: (s) => s.rps ?? 0, fmt: (v) => fmtNum(Math.round(v * 10) / 10) }),
+    new LiveChart($('#chart-rps'), { title: 'Request per detik', subtitle: 'per kelompok data, 3 menit terakhir', valueOf: (s) => s.rps ?? 0, fmt: (v) => fmtNum(Math.round(v * 10) / 10) }),
     new LiveChart($('#chart-latency'), { title: 'Latensi p95 (ms)', subtitle: 'end-to-end di gateway, per detik', valueOf: (s) => s.latencyP95Ms ?? 0, fmt: (v) => `${fmtNum(Math.round(v))}` }),
     new LiveChart($('#chart-bandwidth'), { title: 'Bandwidth keluar (egress)', subtitle: 'setelah token bucket, per detik', valueOf: (s) => s.bytesOutPerSec ?? 0, fmt: (v) => fmtBytes(v, true) }),
   ];
@@ -396,7 +396,7 @@ function renderLive() {
     { label: 'Status', fmt: (r) => h('span', { class: r.status >= 400 ? 'code-err' : 'code-ok' }, r.status) },
     { label: 'Metode', key: 'method' },
     { label: 'Path', key: 'path' },
-    { label: 'Klaster', key: 'cluster' },
+    { label: 'Data', key: 'cluster' },
     { label: 'Aktor', key: 'actor' },
     { label: 'IP', key: 'ip' },
     { label: 'Latensi', num: true, fmt: (r) => `${r.latencyMs} ms` },
@@ -416,7 +416,7 @@ function buildPolicyCards() {
   $('#policy-clusters').replaceChildren(...CLUSTERS.map((c) => h('div', { class: 'card policy-card' },
     h('h3', {}, h('span', { class: `swatch ${SWATCH[c]}` }), CLUSTER_LABEL[c]),
     h('div', { class: 'form-grid' },
-      h('label', { class: 'check full' }, h('input', { type: 'checkbox', name: `clusters.${c}.enabled` }), 'Klaster aktif'),
+      h('label', { class: 'check full' }, h('input', { type: 'checkbox', name: `clusters.${c}.enabled` }), 'Akses API aktif'),
       policyField(c, 'Timeout upstream (ms)', 'timeoutMs', 'number', { attrs: { min: 100, max: 120000 } }),
       policyField(c, 'Maks. unggah (bytes)', 'maxUploadBytes', 'number', { attrs: { min: 0 } }),
       policyField(c, 'Egress (bytes/s, 0 = ∞)', 'bandwidthBytesPerSec', 'number', { attrs: { min: 0 } }),
@@ -610,7 +610,7 @@ function renderImport(r) {
   renderTable($('#import-errors'), [
     { label: 'Sumber', key: 'source' },
     { label: 'Baris', key: 'line', num: true },
-    { label: 'Klaster', fmt: (e) => CLUSTER_LABEL[e.cluster] ?? '–' },
+    { label: 'Data', fmt: (e) => CLUSTER_LABEL[e.cluster] ?? '–' },
     { label: 'Alasan', key: 'reason', wrap: true },
   ], r.errors);
   const button = $('#import-commit');
@@ -797,7 +797,7 @@ async function loadAudit() {
     { label: 'Kategori', key: 'category' },
     { label: 'Aktor', key: 'actor' },
     { label: 'IP', key: 'ip' },
-    { label: 'Klaster', key: 'cluster' },
+    { label: 'Data', key: 'cluster' },
     { label: 'Metode', key: 'method' },
     { label: 'Path / aksi', key: 'path' },
     { label: 'Status', fmt: (r) => (r.status ? h('span', { class: r.status >= 400 ? 'code-err' : 'code-ok' }, r.status) : '–') },
