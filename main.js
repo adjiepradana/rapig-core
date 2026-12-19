@@ -14,7 +14,7 @@ import { loadPolicies } from './shared/policies.js';
 
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22 || (major === 22 && minor < 13)) {
-  console.error(`Node.js >= 22.13 required (node:sqlite without flags, for imports and backups). Current: ${process.versions.node}`);
+  console.error(`Node.js >= 22.13 required (node:sqlite without flags, to read SQLite files that are imported). Current: ${process.versions.node}`);
   process.exit(1);
 }
 

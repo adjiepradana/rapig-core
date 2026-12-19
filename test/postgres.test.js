@@ -15,7 +15,9 @@ process.env.RAPIG_DATA_DIR = dir;
 for (const k of ['RAPIG_MASTER_KEY', 'RAPIG_JWT_SECRET', 'RAPIG_INTERNAL_TOKEN']) process.env[k] ??= randomBytes(32).toString('hex');
 
 const { all, get, run, initDb, closeDb } = await import('../clusters/dbManager.js');
-const { hasOldDatabases, migrateOldDatabases, restoreBackup } = await import('../clusters/sqliteStore.js');
+const { hasOldDatabases, migrateOldDatabases } = await import('../clusters/sqliteStore.js');
+const { advanceSequences } = await import('../clusters/firstRun.js');
+const { listBackups, restoreBackup } = await import('../clusters/backup.js');
 const { clearData } = await import('../clusters/clear.js');
 const { runImport } = await import('../clusters/import/importer.js');
 const tx = await import('../clusters/handlers/transactionRepo.js');
@@ -44,11 +46,11 @@ test('old SQLite databases are moved over and their employees merged; a failure 
   sqlite('backoffice', `CREATE TABLE backoffice_employees (id INTEGER PRIMARY KEY, nip TEXT, nama_lengkap TEXT, divisi TEXT, asal_kota_kabupaten TEXT, data_sensitif_enc TEXT, created_at TEXT, updated_at TEXT);
     INSERT INTO backoffice_employees VALUES (7, 'N1', 'Budi', 'IT', 'Depok', 'enc', 't1', 't2'),
       (8, 'N3', ' DODI', 'Gudang', 'Garut', 'enc2', 't0', 't3'), (9, 'N4', 'Eva', 'HRD', 'Garut', NULL, 't0', 't3'), (11, NULL, 'Tanpa NIP', 'IT', 'Depok', NULL, 't1', 't2');`);
-  await assert.rejects(migrateOldDatabases(dir), /null value in column "nip"/);
+  await assert.rejects(migrateOldDatabases(dir, advanceSequences), /null value in column "nip"/);
   assert.deepEqual([await count('admin_users'), await count('karyawan')], [0, 0]);
 
   sqlite('backoffice', 'DELETE FROM backoffice_employees WHERE id = 11');
-  const report = await migrateOldDatabases(dir);
+  const report = await migrateOldDatabases(dir, advanceSequences);
   assert.deepEqual([report.admin_users, report.frontoffice_employees, report.backoffice_employees, report.used_nonces], [2, 3, 3, 1]);
   assert.deepEqual([report.karyawan, report.orang_sama_digabung, report.nip_kembar_diberi_akhiran_BO], [4, 2, 1]);
   const rows = await all('SELECT id, nip, nama_lengkap, divisi, jabatan, cabang_toko, kota, status_aktif, data_sensitif_enc, updated_at FROM karyawan ORDER BY id');
@@ -161,13 +163,14 @@ test('cleared data can be restored from its backup, but not on top of other data
   assert.equal(out.deleted.karyawan, 4);
   await assert.rejects(run('DELETE FROM gold_transactions'), /append-only/);
 
-  const file = join(out.backup, 'rapig.db');
+  assert.deepEqual(await listBackups(), [out.backup]);
+  await assert.rejects(restoreBackup('cadangan_20200101_000000000', () => {}), /tidak ditemukan/);
   await call(tx, 'POST', 'users', user('081999999999'));
-  await assert.rejects(restoreBackup(file, () => {}), /sudah berisi/);
+  await assert.rejects(restoreBackup(out.backup, () => {}), /sudah berisi/);
   assert.equal(await count('karyawan'), 0, 'a refused restore leaves nothing behind');
   await clearData('nasabah', { actor, backup: false });
 
-  await restoreBackup(file, () => {});
+  await restoreBackup(out.backup, () => {});
   assert.deepEqual(await snapshot(), before);
   assert.ok((await tx.verifyAuditChain()).valid);
 });

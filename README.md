@@ -120,7 +120,7 @@ Semua data ada di **satu database** yang ditunjuk `DATABASE_URL` (atau variabel 
 | `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` | Pengganti `DATABASE_URL`. Bawaan: port 5432, database `rapig_core`, user `rapig` |
 | `PGSSL=1`, `PGSSL_REJECT_UNAUTHORIZED=0` | Koneksi TLS; yang kedua menerima sertifikat buatan sendiri |
 | `PGPOOL_MAX` | Koneksi maksimal per proses (bawaan 10). Ada tiga proses, jadi sampai 30 koneksi per instance. |
-| `RAPIG_DATA_DIR` | Tetap perlu volume permanen: berisi **kunci enkripsi** (`.secrets.json`), kebijakan, dan cadangan. Tanpa kunci ini, nomor telepon dan data sensitif di database tidak bisa dibaca. |
+| `RAPIG_DATA_DIR` | Tetap perlu volume permanen: berisi **kunci enkripsi** (`.secrets.json`) dan kebijakan. Tanpa kunci ini, nomor telepon dan data sensitif di database tidak bisa dibaca. |
 
 | Tabel | Isi |
 |---|---|
@@ -151,7 +151,7 @@ Yang perlu dipastikan:
 
 1. Aplikasi versi lama sudah **berhenti** sebelum versi baru start. Di Kubernetes pakai strategi `Recreate`, bukan `RollingUpdate`; data yang ditulis pod lama setelah pemindahan tidak ikut.
 2. Buat `pg_dump` dulu, dan pakai folder data (termasuk `.secrets.json`) yang sama dengan versi lama.
-3. User database harus boleh membuat tabel di skema `public`. Pemilik database otomatis boleh.
+3. User database harus boleh membuat tabel di skema `public` dan membuat skema baru (untuk cadangan sebelum hapus data). Pemilik database otomatis boleh.
 4. Setelah isi dashboard diperiksa, arsipkan berkas `*.db` lama atau hapus keempat skema lama (`DROP SCHEMA ... CASCADE`). Kembali ke versi lama berarti kehilangan data yang masuk sesudah pindah.
 
 **Cadangan rutin** dibuat dengan alat PostgreSQL (`pg_dump`, atau fitur penyedia database). Simpan bersama `.secrets.json`, di tempat terpisah.
@@ -438,7 +438,7 @@ Pengamannya berlapis:
 
 1. **Password Anda** diminta ulang, walau sudah login. Salah password → ditolak dan tercatat (`DATA_CLEAR_DENIED`). Maks. 5 percobaan per menit.
 2. **Ketik konfirmasi** persis, mis. `HAPUS NASABAH`, dan setujui dialog yang menampilkan jumlah baris yang akan hilang.
-3. **Cadangan dulu** (bawaan aktif): baris yang akan dihapus disalin ke `<folder data>/cadangan/<waktu>/rapig.db` (berkas SQLite, mode 600); kolom sensitif tetap terenkripsi dengan master key, tetapi nama dan wilayah tidak. Kembalikan dengan `node scripts/pulihkan-cadangan.js <berkas>`, hanya bila data sejenis di database masih kosong. Hapus folder itu sendiri bila datanya memang harus hilang total.
+3. **Cadangan dulu** (bawaan aktif): baris yang akan dihapus disalin ke skema tersendiri di database yang sama, mis. `cadangan_20261219_101500123`, sehingga ikut dalam `pg_dump`; kolom sensitif tetap terenkripsi dengan master key, tetapi nama dan wilayah tidak. `node scripts/pulihkan-cadangan.js` menampilkan daftarnya, `node scripts/pulihkan-cadangan.js <nama>` mengembalikan, hanya bila data sejenis di database masih kosong. Bila datanya memang harus hilang total, hapus juga skemanya: `DROP SCHEMA <nama> CASCADE`.
 4. Hanya **admin** lewat dashboard. Gateway publik tidak punya rute penghapusan sama sekali, jadi API key dan JWT tidak bisa menghapus data.
 
 Yang **tidak** ikut terhapus: audit trail transaksi (isinya hash, bukan data pribadi; rantainya tetap valid dan mencatat `DATA_CLEAR`), akun admin, API key, dan kebijakan. Ledger tetap append-only setelahnya. Penghapusan nasabah berjalan dalam satu transaksi, jadi bila gagal semuanya dikembalikan. ID nasabah dan transaksi dimulai lagi dari 1 setelah database kosong. Selama penghapusan, penulisan data lain menunggu (maks. 5 detik, lalu `503 DB_BUSY`); membaca tetap bisa.

@@ -6,13 +6,10 @@
 //    if anything fails everything rolls back, the trigger included.
 //  - audit_trail is never deleted. It holds hashes, not personal data, and a hash chain that can be
 //    erased proves nothing. The deletion itself is appended to it.
-//  - Optionally the rows are copied to a SQLite file first (private columns still encrypted with the master
-//    key). scripts/pulihkan-cadangan.js puts them back.
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+//  - Optionally the rows are copied to a separate schema of the same database first (see backup.js).
+//    scripts/pulihkan-cadangan.js puts them back.
 import { get, run, transaction } from './dbManager.js';
-import { writeBackup } from './sqliteStore.js';
-import { DATA_DIR } from '../shared/secrets.js';
+import { writeBackup } from './backup.js';
 import { HttpError } from './handlers/common.js';
 import { appendAudit } from './handlers/transactionRepo.js';
 
@@ -35,14 +32,7 @@ async function countsFor(parts) {
   return out;
 }
 
-async function backupRows(parts) {
-  const dir = join(DATA_DIR, 'cadangan', new Date().toISOString().replace(/[:.]/g, '-'));
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  await writeBackup(join(dir, 'rapig.db'), parts.flatMap(([, tables]) => tables));
-  return dir;
-}
-
-/** dryRun only counts. Returns { deleted: {table: rows}, backup: dir|null }. */
+/** dryRun only counts. Returns { deleted: {table: rows}, backup: schema|null }. */
 export async function clearData(dataset, { dryRun = false, backup = true, actor, requestId } = {}) {
   const parts = partsFor(dataset);
   if (dryRun) return { dryRun: true, deleted: await countsFor(parts), backup: null };
@@ -50,7 +40,7 @@ export async function clearData(dataset, { dryRun = false, backup = true, actor,
   return transaction(async () => {
     await run('LOCK TABLE karyawan IN SHARE ROW EXCLUSIVE MODE');
     const deleted = await countsFor(parts);
-    const dir = backup ? await backupRows(parts) : null;
+    const saved = backup ? await writeBackup(parts.flatMap(([, tables]) => tables)) : null;
     for (const [name, tables] of parts) {
       if (name === 'nasabah') await run('ALTER TABLE gold_transactions DISABLE TRIGGER trg_gt_append_only');
       for (const t of tables) await run(`DELETE FROM ${t}`);
@@ -62,6 +52,6 @@ export async function clearData(dataset, { dryRun = false, backup = true, actor,
         action: 'DATA_CLEAR', entity: 'transaction_users', entityId: null, payload: { deleted: Object.fromEntries(tables.map((t) => [t, deleted[t]])) },
       }], { requestId, actor });
     }
-    return { dryRun: false, deleted, backup: dir };
+    return { dryRun: false, deleted, backup: saved };
   }, { ledger: true });
 }

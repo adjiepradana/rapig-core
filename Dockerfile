@@ -11,7 +11,7 @@ COPY shared ./shared
 COPY scripts/pulihkan-cadangan.js ./scripts/
 RUN mkdir -p /data && chown -R node:node /app /data
 USER node
-# DATABASE_URL (PostgreSQL) must be set at run time. /data keeps the encryption keys, policies and backups.
+# DATABASE_URL (PostgreSQL) must be set at run time. /data keeps the encryption keys and policies.
 ENV RAPIG_DATA_DIR=/data
 # Policy edits from the dashboard live on the volume; trust X-Forwarded-For only from our ingress proxy.
 ENV RAPIG_CONFIG_DIR=/data/config

@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac, createHash, randomBytes } from 'node:crypto';
@@ -193,7 +193,7 @@ test('data clearing: needs the admin password and the typed confirmation, keeps 
   assert.equal(done.status, 200);
   const out = await done.json();
   assert.ok(out.deleted.transaction_users >= 1 && out.backup);
-  assert.ok(existsSync(join(out.backup, 'rapig.db')), 'a backup copy was written first');
+  assert.match(out.backup, /^cadangan_\d{8}_\d{9}$/, 'a backup copy was written first');
 
   assert.equal((await (await signed('GET', '/api/nasabah', undefined, k)).json()).total, 0);
   const stats = await (await signed('GET', '/api/transactions/stats', undefined, k)).json();

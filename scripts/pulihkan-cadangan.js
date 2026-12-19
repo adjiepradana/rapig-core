@@ -1,21 +1,20 @@
 // Mengembalikan data dari cadangan yang dibuat sebelum penghapusan (Dashboard -> Data -> Hapus data).
-//   DATABASE_URL=... node scripts/pulihkan-cadangan.js data/cadangan/<waktu>/rapig.db
-// Dibatalkan bila database sudah berisi data sejenis. Kunci enkripsinya harus sama dengan saat cadangan dibuat.
-import { existsSync } from 'node:fs';
+//   node scripts/pulihkan-cadangan.js                     menampilkan daftar cadangan
+//   node scripts/pulihkan-cadangan.js cadangan_<waktu>    memulihkan
+// Butuh DATABASE_URL (atau variabel PG*). Dibatalkan bila database sudah berisi data sejenis. Kunci enkripsinya
+// harus sama dengan saat cadangan dibuat.
 import { closeDb, initDb } from '../clusters/dbManager.js';
-import { restoreBackup } from '../clusters/sqliteStore.js';
+import { listBackups, restoreBackup } from '../clusters/backup.js';
 import { appendAudit } from '../clusters/handlers/transactionRepo.js';
 
-const file = process.argv[2];
-if (!file || !existsSync(file)) {
-  console.error('Pemakaian: node scripts/pulihkan-cadangan.js <folder cadangan>/rapig.db');
-  process.exit(2);
-}
+const name = process.argv[2];
 try {
   await initDb();
-  const restored = await restoreBackup(file, (payload) => appendAudit(
-    [{ action: 'DATA_RESTORE', entity: 'cadangan', entityId: null, payload }], { actor: { id: 'system:restore', type: 'system' } }));
-  console.log('Dipulihkan:', restored);
+  if (name) {
+    const restored = await restoreBackup(name, (payload) => appendAudit(
+      [{ action: 'DATA_RESTORE', entity: 'cadangan', entityId: null, payload }], { actor: { id: 'system:restore', type: 'system' } }));
+    console.log('Dipulihkan:', restored);
+  } else console.log((await listBackups()).join('\n') || 'Belum ada cadangan.');
 } catch (err) {
   console.error('Gagal:', err.message);
   process.exitCode = 1;

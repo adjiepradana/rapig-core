@@ -1,9 +1,16 @@
 // Fills a new, empty database from whatever an earlier version left behind.
-import { get } from './dbManager.js';
-import { advanceSequences, hasOldDatabases, migrateOldDatabases, oldDatabasesHoldData } from './sqliteStore.js';
+import { get, run } from './dbManager.js';
+import { hasOldDatabases, migrateOldDatabases, oldDatabasesHoldData } from './sqliteStore.js';
 import { inspectOldSchemas, moveOldSchemas } from './oldSchemas.js';
 
 export const isFirstRun = async () => (await get('SELECT COUNT(*) AS n FROM admin_users')).n === 0;
+
+/** Explicit ids were inserted: new rows must be numbered after them. */
+export async function advanceSequences() {
+  for (const t of ['api_keys', 'admin_users', 'audit_logs', 'karyawan']) {
+    await run(`SELECT setval(pg_get_serial_sequence('${t}', 'id'), (SELECT COALESCE(MAX(id), 0) + 1 FROM ${t}), false)`);
+  }
+}
 
 /**
  * Sources: the four schemas of the first PostgreSQL release (newest), else the SQLite files before that.
@@ -26,6 +33,6 @@ export async function moveEarlierData(dataDir) {
   }
   if (!from) return;
   console.log(`[main] database masih kosong; memindahkan data versi lama dari ${from === 'postgres' ? 'skema PostgreSQL' : `SQLite di ${dataDir}`} …`);
-  const report = from === 'postgres' ? await moveOldSchemas(advanceSequences) : await migrateOldDatabases(dataDir);
+  const report = from === 'postgres' ? await moveOldSchemas(advanceSequences) : await migrateOldDatabases(dataDir, advanceSequences);
   console.log('[main] selesai, data lama tidak diubah:', report);
 }
