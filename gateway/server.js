@@ -11,7 +11,7 @@ import { dirname, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream';
 import { createGzip, constants as zlib } from 'node:zlib';
-import { loadPolicies, validatePolicies } from '../shared/policies.js';
+import { CLUSTERS, loadPolicies, validatePolicies } from '../shared/policies.js';
 import { POLICIES_PATH, getSecrets } from '../shared/secrets.js';
 import { bulkInsert, closeDb, get, isUnavailable } from '../clusters/dbManager.js';
 import { Telemetry } from './telemetry.js';
@@ -27,7 +27,7 @@ const PORT = Number(process.env.GATEWAY_PORT || 8080);
 const HAS_TLS = Boolean(process.env.TLS_KEY_PATH && process.env.TLS_CERT_PATH);
 const HOST = process.env.GATEWAY_HOST || (HAS_TLS ? '0.0.0.0' : '127.0.0.1');
 const UPSTREAM = { host: process.env.CLUSTER_HOST || '127.0.0.1', port: Number(process.env.CLUSTER_PORT || 9001) };
-const ROUTE_RE = /^\/api\/(frontoffice|backoffice|transactions)(\/[^?#]*)?$/;
+const ROUTE_RE = /^\/api\/(karyawan|transactions)(\/[^?#]*)?$/;
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
   'transfer-encoding', 'upgrade', 'host', 'content-length']);
 const STRIP_TO_UPSTREAM = new Set(['authorization', 'x-api-key', 'x-signature', 'cookie']);
@@ -43,7 +43,7 @@ const internalToken = getSecrets().internalToken;
 /* ------------------------------------------------------------------ dynamic policies */
 
 let policies = loadPolicies();
-const liveThrottles = { frontoffice: new Set(), backoffice: new Set(), transactions: new Set() };
+const liveThrottles = Object.fromEntries(CLUSTERS.map((c) => [c, new Set()]));
 
 function applyPolicies(next, source) {
   const { ok, errors, value } = validatePolicies(next);
@@ -259,7 +259,10 @@ async function handle(req, res) {
 
     // /api/nasabah is a short alias; it is governed by the "transactions" cluster policy and scope.
     const m = ROUTE_RE.exec(pathname.replace(/^\/api\/nasabah(?=\/|$)/, '/api/transactions/nasabah'));
-    if (!m) throw new GatewayError(404, 'NOT_FOUND', 'unknown route; use /api/{frontoffice|backoffice|transactions}/...');
+    if (/^\/api\/(frontoffice|backoffice)(\/|$)/.test(pathname)) {
+      throw new GatewayError(410, 'ENDPOINT_MERGED', 'frontoffice and backoffice are one now: use /api/karyawan/employees and /api/karyawan/stats');
+    }
+    if (!m) throw new GatewayError(404, 'NOT_FOUND', 'unknown route; use /api/{karyawan|transactions}/...');
     const cluster = m[1];
     const subPath = m[2] ?? '';
     // Reject dot-segments in raw *and* percent-decoded form (WHATWG URL parsers treat %2e%2e as ..)
@@ -292,6 +295,9 @@ async function handle(req, res) {
     const identity = await identify(req);
     if (req.destroyed) throw Object.assign(new Error('client aborted'), { code: 'ECONNRESET' }); // gone during the lookup
     ctx.identity = identity;
+    if (identity.type === 'jwt' && !ipAllowed(ctx.ip, policy.ipWhitelistJwt)) {
+      throw new GatewayError(403, 'IP_NOT_ALLOWED', `IP ${ctx.ip} is not whitelisted for signed-in users of "${cluster}"`);
+    }
     authorizeCluster(identity, cluster, policy);
 
     // 5. ingress limit (413) — body is buffered because the HMAC covers it

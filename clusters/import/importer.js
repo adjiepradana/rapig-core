@@ -6,30 +6,26 @@
 import { all, get, run, transaction } from '../dbManager.js';
 import { blindIndex, PURPOSE } from '../cryptoVault.js';
 import { HttpError, nowIso } from '../handlers/common.js';
-import * as frontoffice from '../handlers/frontofficeRepo.js';
-import * as backoffice from '../handlers/backofficeRepo.js';
+import * as karyawan from '../handlers/karyawanRepo.js';
 import * as transactions from '../handlers/transactionRepo.js';
 import { parseUpload } from './parsers.js';
 import { classify, fieldForColumn, extraColumnName, key, typeKey } from './classify.js';
 
 const CHUNK = 1000;
 const ROLLBACK = Symbol('preview');
-const CLUSTERS = ['frontoffice', 'backoffice', 'transactions'];
-const REPOS = { frontoffice, backoffice };
 const CATEGORIES = {
-  frontoffice: ['jenis_pekerjaan', 'cabang_toko', 'provinsi'],
-  backoffice: ['divisi', 'asal_kota_kabupaten'],
+  karyawan: ['divisi', 'jabatan', 'cabang_toko', 'provinsi'],
   transactions: ['jenis_aktivitas', 'provinsi'],
 };
 const MAX_ERRORS = 100;
-const TYPE_COLUMN = { frontoffice: ['frontoffice_employees', 'jenis_pekerjaan'], backoffice: ['backoffice_employees', 'divisi'] };
+const TYPE_COLUMNS = ['divisi', 'jabatan'];
 
-/** typeKey -> stored spelling of every jabatan (frontoffice) / divisi (backoffice) already in the data. */
+/** typeKey -> stored spelling of every divisi and jabatan already in the data. */
 async function knownTypes() {
   const out = {};
-  for (const [cluster, [table, column]] of Object.entries(TYPE_COLUMN)) {
-    const types = out[cluster] = new Map();
-    for (const { v } of await all(`SELECT ${column} AS v, COUNT(*) AS n FROM ${table} GROUP BY ${column} ORDER BY n DESC, v`)) {
+  for (const column of TYPE_COLUMNS) {
+    const types = out[column] = new Map();
+    for (const { v } of await all(`SELECT ${column} AS v, COUNT(*) AS n FROM karyawan WHERE ${column} IS NOT NULL GROUP BY 1 ORDER BY n DESC, v`)) {
       if (!types.has(typeKey(v))) types.set(typeKey(v), v); // most used spelling wins
     }
   }
@@ -37,15 +33,14 @@ async function knownTypes() {
 }
 
 const phoneIndex = (body) => blindIndex(transactions.normalizePhone(body.no_telepon), PURPOSE.CUSTOMER_PHONE);
-const employeeKey = (cluster, nip) => `${cluster}|${nip}`;
 const ledgerKey = (userId, r) => [userId, r.jenis_aktivitas, r.gramasi, r.nominal, r.waktu_transaksi].join('|');
 
 /** What the database holds for the rows of one chunk, plus what the chunk is going to add to it. */
 class Chunk {
-  employees = new Map(); // klaster|nip -> already there?
+  employees = new Map(); // nip -> already there?
   customers = new Map(); // phone index -> row (stored or about to be), null = unknown
   ledger = new Set();    // entries that were there before this import
-  newEmployees = { frontoffice: [], backoffice: [] };
+  newEmployees = [];
   newCustomers = new Set();
   changedCustomers = new Set();
   newRecords = [];
@@ -61,7 +56,7 @@ class Chunk {
       if (item.error) continue;
       if (item.cluster !== 'transactions') {
         const nip = String(item.body.nip ?? '').trim();
-        if (nip && !this.employees.has(employeeKey(item.cluster, nip))) nips.add(nip);
+        if (nip && !this.employees.has(nip)) nips.add(nip);
       } else {
         try {
           const idx = phoneIndex(item.body);
@@ -70,8 +65,8 @@ class Chunk {
       }
     }
     if (nips.size) {
-      for (const nip of nips) for (const c of Object.keys(REPOS)) if (!this.employees.has(employeeKey(c, nip))) this.employees.set(employeeKey(c, nip), false);
-      for (const r of await all('SELECT klaster, nip FROM karyawan WHERE nip = ANY(?)', [[...nips]])) this.employees.set(employeeKey(r.klaster, r.nip), true);
+      for (const nip of nips) this.employees.set(nip, false);
+      for (const r of await all('SELECT nip FROM karyawan WHERE nip = ANY(?)', [[...nips]])) this.employees.set(r.nip, true);
     }
     if (phones.size) {
       for (const idx of phones) this.customers.set(idx, null);
@@ -88,12 +83,11 @@ class Chunk {
     return item.cluster === 'transactions' ? this.#addTransaction(item) : this.#addEmployee(item);
   }
 
-  #addEmployee({ cluster, body }) {
-    const row = REPOS[cluster].buildEmployee(body, this.ctx.actor);
-    const id = employeeKey(cluster, row.nip);
-    if (this.employees.get(id)) return 'skipped';
-    this.employees.set(id, true);
-    this.newEmployees[cluster].push(row);
+  #addEmployee({ body }) {
+    const row = karyawan.buildEmployee(body, this.ctx.actor);
+    if (this.employees.get(row.nip)) return 'skipped';
+    this.employees.set(row.nip, true);
+    this.newEmployees.push(row);
     return 'inserted';
   }
 
@@ -148,10 +142,8 @@ class Chunk {
   #log(action, entity, row, payload) { this.audit.push({ action, entity, row, payload }); }
 
   async write() {
-    for (const [cluster, rows] of Object.entries(this.newEmployees)) {
-      // An API call may have added the same NIP since load().
-      await REPOS[cluster].insertEmployees(rows, 'ON CONFLICT (klaster, nip) DO NOTHING');
-    }
+    // An API call may have added the same NIP since load().
+    await karyawan.insertEmployees(this.newEmployees, 'ON CONFLICT (nip) DO NOTHING');
     if (this.newCustomers.size) await transactions.insertUsers([...this.newCustomers]);
     if (this.changedCustomers.size) {
       const rows = [...this.changedCustomers];
@@ -198,8 +190,8 @@ export async function runImport(buffer, { commit = false, actor, requestId = nul
   const result = {
     committed: commit, format, totalRows: rows.length, sourceColumns: [...sourceColumns].slice(0, 200),
     ignoredColumns: [], extraColumns: [],
-    clusters: Object.fromEntries(CLUSTERS.map((c) => [c, { inserted: 0, updated: 0, skipped: 0, failed: 0, categories: {} }])),
-    newTypes: { frontoffice: [], backoffice: [] }, // jabatan / divisi not in the data before, added by this import
+    clusters: Object.fromEntries(Object.keys(CATEGORIES).map((c) => [c, { inserted: 0, updated: 0, skipped: 0, failed: 0, categories: {} }])),
+    newTypes: { divisi: [], jabatan: [] }, // values not in the data before, added by this import
     unclassified: 0, errors: [],
   };
   const report = (row, cluster, reason) => {
@@ -211,29 +203,25 @@ export async function runImport(buffer, { commit = false, actor, requestId = nul
     const known = await knownTypes();
     for (let start = 0; start < rows.length; start += CHUNK) {
       const part = rows.slice(start, start + CHUNK);
-      const items = part.map((row) => classify(row.record, known));
+      const items = part.map((row) => classify(row.record));
       const chunk = new Chunk(ctx);
       await chunk.load(items);
-      let newTypes = false;
       for (const [i, row] of part.entries()) {
-        let item = items[i];
-        if (newTypes) { // a jabatan / divisi added earlier in this chunk can decide where this row goes
-          item = classify(row.record, known);
-          await chunk.load([item]);
-        }
+        const item = items[i];
         if (item.error) { result.unclassified++; report(row, null, item.error); continue; }
         const tally = result.clusters[item.cluster];
+        const types = item.cluster === 'karyawan' ? TYPE_COLUMNS.filter((c) => item.body[c]) : [];
+        // "KASIR" joins the existing "Kasir" instead of becoming a second jabatan.
+        for (const c of types) item.body[c] = known[c].get(typeKey(item.body[c])) ?? item.body[c].replace(/\s+/g, ' ');
         try {
           const outcome = chunk.add(item);
           tally[outcome]++;
           if (item.cluster === 'transactions') for (const name of Object.keys(item.body.data_tambahan)) kept.add(name);
           if (outcome !== 'inserted') continue;
-          const typeColumn = TYPE_COLUMN[item.cluster]?.[1];
-          const type = typeColumn && item.body[typeColumn];
-          if (type && !known[item.cluster].has(typeKey(type))) { // a new type: later rows of this import join it
-            known[item.cluster].set(typeKey(type), type);
-            result.newTypes[item.cluster].push(type);
-            newTypes = true;
+          for (const c of types) {
+            if (known[c].has(typeKey(item.body[c]))) continue;
+            known[c].set(typeKey(item.body[c]), item.body[c]); // later rows of this import join it
+            result.newTypes[c].push(item.body[c]);
           }
           for (const name of CATEGORIES[item.cluster]) {
             const value = String(item.body[name] ?? '').trim().replace(/\s+/g, ' ');

@@ -4,19 +4,23 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { all, bulkInsert, get, run, transaction } from './dbManager.js';
+import { convertScopes, createStaging, dropStaging, mergeEmployees, STAGING } from './mergeEmployees.js';
 
 const BATCH = 2000;
 const emptyToNull = (row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === '' ? null : v]));
 
 // Order matters: customers before their ledger.
 const OLD_DATABASES = {
-  control: ['api_keys', 'admin_users', 'revoked_sessions', 'audit_logs', 'used_nonces'].map((t) => ({ from: t, to: t })),
+  control: [
+    ...['api_keys', 'revoked_sessions', 'audit_logs', 'used_nonces'].map((t) => ({ from: t, to: t })),
+    { from: 'admin_users', to: 'admin_users', map: (r) => ({ ...r, role: r.role === 'backoffice' ? 'karyawan' : r.role }) },
+  ],
   frontoffice: [{
-    from: 'frontoffice_employees', to: 'karyawan',
+    from: 'frontoffice_employees', to: STAGING,
     map: ({ jenis_pekerjaan, sub_divisi, ...r }) => ({ ...emptyToNull({ ...r, divisi: sub_divisi }), klaster: 'frontoffice', jabatan: jenis_pekerjaan }),
   }],
   backoffice: [{
-    from: 'backoffice_employees', to: 'karyawan',
+    from: 'backoffice_employees', to: STAGING,
     map: ({ asal_kota_kabupaten, ...r }) => ({ ...emptyToNull(r), klaster: 'backoffice', kota: asal_kota_kabupaten }),
   }],
   transactions: ['transaction_users', 'gold_transactions', 'audit_trail'].map((t) => ({ from: t, to: t })),
@@ -46,11 +50,8 @@ async function copyTable(sqlite, { from, to, map = (r) => r }) {
 
 /** Explicit ids were inserted: new rows must be numbered after them. */
 export async function advanceSequences() {
-  for (const t of ['api_keys', 'admin_users', 'audit_logs']) {
+  for (const t of ['api_keys', 'admin_users', 'audit_logs', 'karyawan']) {
     await run(`SELECT setval(pg_get_serial_sequence('${t}', 'id'), (SELECT COALESCE(MAX(id), 0) + 1 FROM ${t}), false)`);
-  }
-  for (const k of ['frontoffice', 'backoffice']) {
-    await run(`SELECT setval('karyawan_${k}_id_seq', (SELECT COALESCE(MAX(id), 0) + 1 FROM karyawan WHERE klaster = '${k}'), false)`);
   }
 }
 
@@ -72,6 +73,7 @@ export function oldDatabasesHoldData(dir) {
 export async function migrateOldDatabases(dir) {
   return transaction(async () => {
     const report = {};
+    await createStaging();
     for (const [name, tables] of Object.entries(OLD_DATABASES)) {
       const file = join(dir, `${name}.db`);
       if (!existsSync(file)) continue;
@@ -85,6 +87,9 @@ export async function migrateOldDatabases(dir) {
         }
       } finally { sqlite.close(); }
     }
+    Object.assign(report, await mergeEmployees(STAGING));
+    await dropStaging();
+    await convertScopes();
     await advanceSequences();
     return report;
   }, { ledger: true });
@@ -92,23 +97,20 @@ export async function migrateOldDatabases(dir) {
 
 /* ------------------------------------------------------------------ backups */
 
-/** Writes the rows of { table: where } to a new SQLite file, with the same column names as in PostgreSQL. */
+/** Writes these tables to a new SQLite file, with the same column names as in PostgreSQL. */
 export async function writeBackup(file, tables) {
   const sqlite = new DatabaseSync(file);
   chmodSync(file, 0o600);
   try {
     sqlite.exec('PRAGMA journal_mode = DELETE');
-    for (const [table, where] of Object.entries(tables)) {
+    for (const table of tables) {
       const columns = (await all(`SELECT column_name AS name FROM information_schema.columns
         WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position`, [table])).map((c) => c.name);
       sqlite.exec(`CREATE TABLE ${table} (${columns.join(', ')})`);
       const insert = sqlite.prepare(`INSERT INTO ${table} VALUES (${columns.map(() => '?').join(', ')})`);
-      const order = table === 'karyawan' ? ['klaster', 'id'] : ['id'];
       let last = null;
       for (;;) {
-        const after = last ? `AND (${order.join(', ')}) > (${order.map(() => '?').join(', ')})` : '';
-        const rows = await all(`SELECT * FROM ${table} WHERE ${where} ${after} ORDER BY ${order.join(', ')} LIMIT ${BATCH}`,
-          last ? order.map((c) => last[c]) : []);
+        const rows = await all(`SELECT * FROM ${table} ${last ? 'WHERE id > ?' : ''} ORDER BY id LIMIT ${BATCH}`, last ? [last.id] : []);
         if (!rows.length) break;
         sqlite.exec('BEGIN');
         for (const r of rows) insert.run(...columns.map((c) => r[c]));
@@ -129,13 +131,14 @@ export async function restoreBackup(file, onRestored) {
       const known = ['karyawan', 'transaction_users', 'gold_transactions'].filter((t) => tables.includes(t));
       if (!known.length) throw new Error('berkas ini bukan cadangan rapig-core');
       for (const table of known) {
-        const groups = table === 'karyawan' ? sqlite.prepare('SELECT DISTINCT klaster FROM karyawan').all().map((r) => r.klaster) : [null];
-        for (const g of groups) {
-          if (await get(`SELECT 1 AS ada FROM ${table} ${g ? 'WHERE klaster = ?' : ''} LIMIT 1`, g ? [g] : [])) {
-            throw new Error(`database sudah berisi data ${g ?? table}; pemulihan dibatalkan`);
-          }
-        }
-        report[table] = await copyTable(sqlite, { from: table, to: table });
+        if (await get(`SELECT 1 AS ada FROM ${table} LIMIT 1`)) throw new Error(`database sudah berisi data ${table}; pemulihan dibatalkan`);
+        const split = table === 'karyawan' && sqlite.prepare("SELECT 1 FROM pragma_table_info('karyawan') WHERE name = 'klaster'").get();
+        if (split) { // a backup made while frontoffice and backoffice were still apart
+          await createStaging();
+          await copyTable(sqlite, { from: table, to: STAGING });
+          Object.assign(report, await mergeEmployees(STAGING));
+          await dropStaging();
+        } else report[table] = await copyTable(sqlite, { from: table, to: table });
       }
       await advanceSequences();
       await onRestored(report);

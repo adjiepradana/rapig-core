@@ -19,8 +19,7 @@ const { hasOldDatabases, migrateOldDatabases, restoreBackup } = await import('..
 const { clearData } = await import('../clusters/clear.js');
 const { runImport } = await import('../clusters/import/importer.js');
 const tx = await import('../clusters/handlers/transactionRepo.js');
-const fo = await import('../clusters/handlers/frontofficeRepo.js');
-const bo = await import('../clusters/handlers/backofficeRepo.js');
+const kr = await import('../clusters/handlers/karyawanRepo.js');
 const { consumeNonce } = await import('../gateway/middlewares/security.js');
 await Promise.all([initDb(), initDb()]); // services may start at the same time
 after(async () => { await closeDb(); await database.drop(); rmSync(dir, { recursive: true, force: true }); });
@@ -30,32 +29,41 @@ const call = (repo, method, path, body, query = '') => repo.handle({ method, seg
 const count = async (table) => (await get(`SELECT COUNT(*) AS n FROM ${table}`)).n;
 const user = (no_telepon) => ({ nama_user: 'U', no_telepon, provinsi: 'P', kota_kabupaten: 'K', kecamatan: 'C' });
 
-test('old SQLite databases are moved over with their ids; a failure leaves nothing behind', async () => {
+test('old SQLite databases are moved over and their employees merged; a failure leaves nothing behind', async () => {
   const sqlite = (name, sql) => { const d = new DatabaseSync(join(dir, `${name}.db`)); d.exec(sql); d.close(); };
   assert.equal(hasOldDatabases(dir), false);
   // an early version: no session_version, perusahaan, sub_divisi, ...
   sqlite('control', `CREATE TABLE admin_users (id INTEGER PRIMARY KEY, username TEXT, password_hash TEXT, role TEXT, scopes TEXT, disabled INTEGER, created_at TEXT, last_login_at TEXT);
-    INSERT INTO admin_users VALUES (4, 'Lama', 'x', 'admin', '[]', 0, '2026-01-01T00:00:00.000Z', NULL);
+    INSERT INTO admin_users VALUES (4, 'Lama', 'x', 'admin', '["frontoffice","backoffice","transactions"]', 0, '2026-01-01T00:00:00.000Z', NULL),
+      (5, 'Staf', 'x', 'backoffice', '["backoffice"]', 0, '2026-01-02T00:00:00.000Z', NULL);
     CREATE TABLE used_nonces (nonce_key TEXT PRIMARY KEY, expires_at INTEGER) WITHOUT ROWID; INSERT INTO used_nonces VALUES ('a:b', 5);`);
   sqlite('frontoffice', `CREATE TABLE frontoffice_employees (id INTEGER PRIMARY KEY, nip TEXT, nama_lengkap TEXT, jenis_pekerjaan TEXT, cabang_toko TEXT, sub_divisi TEXT,
       provinsi TEXT, kota TEXT, kecamatan TEXT, status_aktif INTEGER, created_at TEXT, updated_at TEXT);
-    INSERT INTO frontoffice_employees VALUES (7, 'N1', 'Ani', 'Kasir', 'Toko', '', 'P', 'K', 'C', 0, 't1', 't2');`);
+    INSERT INTO frontoffice_employees VALUES (7, 'N1', 'Ani', 'Kasir', 'Toko', '', 'P', 'K', 'C', 0, 't1', 't2'),
+      (9, 'N3', 'Dodi', 'Kasir', 'Toko', '', 'P', 'K', 'C', 1, 't1', 't2'), (10, 'N4', 'Eva', 'Kasir', 'Toko', '', 'P', 'K', 'C', 0, 't1', 't2');`);
   sqlite('backoffice', `CREATE TABLE backoffice_employees (id INTEGER PRIMARY KEY, nip TEXT, nama_lengkap TEXT, divisi TEXT, asal_kota_kabupaten TEXT, data_sensitif_enc TEXT, created_at TEXT, updated_at TEXT);
-    INSERT INTO backoffice_employees VALUES (7, 'N1', 'Budi', 'IT', NULL, 'enc', 't1', 't2');`);
-  await assert.rejects(migrateOldDatabases(dir), /check constraint/);
+    INSERT INTO backoffice_employees VALUES (7, 'N1', 'Budi', 'IT', 'Depok', 'enc', 't1', 't2'),
+      (8, 'N3', ' DODI', 'Gudang', 'Garut', 'enc2', 't0', 't3'), (9, 'N4', 'Eva', 'HRD', 'Garut', NULL, 't0', 't3'), (11, NULL, 'Tanpa NIP', 'IT', 'Depok', NULL, 't1', 't2');`);
+  await assert.rejects(migrateOldDatabases(dir), /null value in column "nip"/);
   assert.deepEqual([await count('admin_users'), await count('karyawan')], [0, 0]);
 
-  sqlite('backoffice', "UPDATE backoffice_employees SET asal_kota_kabupaten = 'Depok'");
+  sqlite('backoffice', 'DELETE FROM backoffice_employees WHERE id = 11');
   const report = await migrateOldDatabases(dir);
-  assert.deepEqual([report.admin_users, report.frontoffice_employees, report.backoffice_employees, report.used_nonces], [1, 1, 1, 1]);
-  const f = (await call(fo, 'GET', 'employees/7')).data;
-  assert.deepEqual([f.nama_lengkap, f.jenis_pekerjaan, f.sub_divisi, f.status_aktif, f.updated_at], ['Ani', 'Kasir', null, 0, 't2']);
-  const b = (await call(bo, 'GET', 'employees/7')).data;
-  assert.deepEqual([b.nama_lengkap, b.divisi, b.asal_kota_kabupaten, b.has_data_sensitif], ['Budi', 'IT', 'Depok', true]);
+  assert.deepEqual([report.admin_users, report.frontoffice_employees, report.backoffice_employees, report.used_nonces], [2, 3, 3, 1]);
+  assert.deepEqual([report.karyawan, report.orang_sama_digabung, report.nip_kembar_diberi_akhiran_BO], [4, 2, 1]);
+  const rows = await all('SELECT id, nip, nama_lengkap, divisi, jabatan, cabang_toko, kota, status_aktif, data_sensitif_enc, updated_at FROM karyawan ORDER BY id');
+  assert.deepEqual(rows.map(Object.values), [
+    [7, 'N1', 'Ani', null, 'Kasir', 'Toko', 'K', 0, null, 't2'],
+    [9, 'N3', 'Dodi', 'Gudang', 'Kasir', 'Toko', 'K', 1, 'enc2', 't3'],      // same person, works at the branch
+    [10, 'N4', 'Eva', 'HRD', 'Kasir', null, 'Garut', 1, null, 't3'],         // same person, left the branch for head office
+    [17, 'N1-BO7', 'Budi', 'IT', null, null, 'Depok', 1, 'enc', 't2'],       // another person with the same NIP
+  ]);
+  assert.deepEqual((await all('SELECT role, scopes, session_version FROM admin_users ORDER BY id')).map(Object.values),
+    [['admin', '["karyawan","transactions"]', 1], ['karyawan', '["karyawan"]', 1]]);
   // new rows continue after the moved ids
-  const added = await call(bo, 'POST', 'employees', { nip: 'N2', nama_lengkap: 'Cici', divisi: 'IT', asal_kota_kabupaten: 'Depok' });
-  assert.equal(added.body.data.id, 8);
-  await assert.rejects(call(bo, 'POST', 'employees', { nip: 'N2', nama_lengkap: 'X', divisi: 'IT', asal_kota_kabupaten: 'D' }), { status: 409 });
+  const added = await call(kr, 'POST', 'employees', { nip: 'N2', nama_lengkap: 'Cici', divisi: 'IT' });
+  assert.equal(added.body.data.id, 18);
+  await assert.rejects(call(kr, 'POST', 'employees', { nip: 'N2', nama_lengkap: 'X', divisi: 'IT' }), { status: 409 });
 });
 
 test('the four schemas of the first PostgreSQL release are moved over; ambiguous sources need a choice', async () => {
@@ -82,15 +90,14 @@ test('the four schemas of the first PostgreSQL release are moved over; ambiguous
   await reset();
   await run("INSERT INTO frontoffice.frontoffice_employees VALUES (9, 'S1', 'Sri', 'Kasir', 'Toko', '', 'Frontliner', NULL, 'P', 'K', 'C', 1, now(), now())");
   await moveEarlierData(dir);
-  const s = (await call(fo, 'GET', 'employees/9')).data;
-  assert.deepEqual([s.jenis_pekerjaan, s.sub_divisi, s.perusahaan, s.status_aktif], ['Kasir', 'Frontliner', null, 1]);
-  assert.equal((await call(bo, 'GET', 'employees')).total, 0, 'the SQLite files are not mixed in');
+  const s = (await call(kr, 'GET', 'employees/9')).data;
+  assert.deepEqual([s.jabatan, s.divisi, s.perusahaan, s.status_aktif], ['Kasir', 'Frontliner', null, 1]);
+  assert.equal((await call(kr, 'GET', 'employees')).total, 1, 'the SQLite files are not mixed in');
 
   await reset();
   await run('DROP SCHEMA control, frontoffice CASCADE');
   await moveEarlierData(dir);
-  assert.deepEqual([(await admins())[0].username, await count('karyawan')], ['Lama', 2]);
-  await call(bo, 'POST', 'employees', { nip: 'N2', nama_lengkap: 'Cici', divisi: 'IT', asal_kota_kabupaten: 'Depok' });
+  assert.deepEqual([(await admins())[0].username, await count('karyawan')], ['Lama', 4]);
 });
 
 test('simultaneous writes keep the audit chain whole and register a phone number once', async () => {
@@ -151,7 +158,7 @@ test('cleared data can be restored from its backup, but not on top of other data
   const before = await snapshot();
   const out = await clearData('semua', { actor, requestId: 'r' });
   assert.deepEqual(await Promise.all(tables.map(count)), [0, 0, 0, 0, 0]);
-  assert.deepEqual([out.deleted.frontoffice_employees, out.deleted.backoffice_employees], [1, 2]);
+  assert.equal(out.deleted.karyawan, 4);
   await assert.rejects(run('DELETE FROM gold_transactions'), /append-only/);
 
   const file = join(out.backup, 'rapig.db');
@@ -170,4 +177,39 @@ test('a filter value of the wrong type is the caller\'s mistake, and NUL charact
   await assert.rejects(call(tx, 'GET', 'records', undefined, 'user_id=abc'), isBadInput);
   assert.equal((await call(tx, 'GET', 'users', undefined, 'q=%00')).total, 0);
   assert.equal((await call(tx, 'GET', 'users', undefined, "q=' OR 1=1 --")).total, 0);
+});
+
+test('a database of schema version 1 (one table, split by klaster) is upgraded in place', async () => {
+  const { default: pg } = await import('pg');
+  const v1 = await createTestDatabase();
+  const client = new pg.Client(v1.url);
+  await client.connect();
+  try {
+    await client.query(`
+      CREATE TABLE skema (versi INTEGER NOT NULL); INSERT INTO skema VALUES (1);
+      CREATE TABLE api_keys (id BIGINT, scopes TEXT);
+      INSERT INTO api_keys VALUES (1, '["frontoffice","transactions"]'), (2, '["frontoffice","backoffice"]'), (3, '["backoffice"]'), (4, '["transactions"]');
+      CREATE TABLE admin_users (id BIGINT, role TEXT CHECK (role IN ('admin','backoffice')), scopes TEXT, session_version INTEGER);
+      INSERT INTO admin_users VALUES (1, 'backoffice', '["backoffice"]', 0);
+      CREATE SEQUENCE karyawan_frontoffice_id_seq; CREATE SEQUENCE karyawan_backoffice_id_seq;
+      CREATE TABLE karyawan (klaster TEXT, id BIGINT, nip TEXT, nama_lengkap TEXT, divisi TEXT, jabatan TEXT, kategori_jabatan TEXT, cabang_toko TEXT, perusahaan TEXT,
+        provinsi TEXT, kota TEXT, kecamatan TEXT, status_aktif SMALLINT, data_sensitif_enc TEXT, created_at TEXT, updated_at TEXT, PRIMARY KEY (klaster, id));
+      CREATE INDEX idx_kr_nama ON karyawan (lower(nama_lengkap));
+      CREATE VIEW frontoffice_employees AS SELECT * FROM karyawan WHERE klaster = 'frontoffice';
+      INSERT INTO karyawan VALUES ('frontoffice', 1, 'A', 'Ani', NULL, 'Kasir', NULL, 'Toko', NULL, 'Tidak diketahui', 'K', 'C', 1, NULL, 't1', 't1'),
+        ('backoffice', 1, 'B', 'Budi', 'IT', NULL, NULL, NULL, NULL, NULL, 'Depok', NULL, NULL, 'enc', 't1', 't1');`);
+    const { spawnSync } = await import('node:child_process');
+    const start = () => spawnSync(process.execPath, ['--input-type=module', '-e',
+      "const { initDb, closeDb } = await import('./clusters/dbManager.js'); await initDb(); await closeDb();"],
+    { cwd: new URL('..', import.meta.url).pathname, env: { ...process.env, DATABASE_URL: v1.url }, encoding: 'utf8' });
+    assert.equal(start().status, 0);
+    assert.equal(start().status, 0, 'the second start finds version 2');
+    const rows = async (sql) => (await client.query({ text: sql, rowMode: 'array' })).rows;
+    assert.deepEqual(await rows('SELECT id::int, nip, divisi, jabatan, provinsi, status_aktif FROM karyawan ORDER BY id'),
+      [[1, 'A', null, 'Kasir', null, 1], [2, 'B', 'IT', null, null, 1]]);
+    assert.deepEqual((await rows('SELECT scopes FROM api_keys ORDER BY id')).map(([s]) => JSON.parse(s)),
+      [['karyawan', 'transactions'], ['karyawan'], [], ['transactions']]);
+    assert.deepEqual(await rows('SELECT role, scopes FROM admin_users'), [['karyawan', '["karyawan"]']]);
+    assert.deepEqual(await rows("SELECT table_name FROM information_schema.tables WHERE table_name ~ 'office|lama|gabung'"), []);
+  } finally { await client.end(); await v1.drop(); }
 });

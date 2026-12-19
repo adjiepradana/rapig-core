@@ -2,6 +2,7 @@
 // transactions) of the same database. Their rows are copied into the current tables once; the old
 // schemas are only read.
 import { all, get, run, transaction } from './dbManager.js';
+import { convertScopes, createStaging, dropStaging, mergeEmployees, STAGING } from './mergeEmployees.js';
 
 const PREFIX = (process.env.RAPIG_PG_SCHEMA_PREFIX || '').replace(/[^a-zA-Z0-9_]/g, '');
 const old = (schema, table) => `"${PREFIX}${schema}".${table}`;
@@ -10,15 +11,15 @@ const exists = async (schema, table) => (await get('SELECT to_regclass(?) IS NOT
 // [schema, old table, new table, { new column: SQL expression } for columns that are not simply copied]
 const PLAN = [
   ['control', 'api_keys', 'api_keys'],
-  ['control', 'admin_users', 'admin_users'],
+  ['control', 'admin_users', 'admin_users', { role: "CASE role WHEN 'backoffice' THEN 'karyawan' ELSE role END" }],
   ['control', 'revoked_sessions', 'revoked_sessions'],
   ['control', 'audit_logs', 'audit_logs'],
   ['control', 'used_nonces', 'used_nonces'],
-  ['frontoffice', 'frontoffice_employees', 'karyawan', {
+  ['frontoffice', 'frontoffice_employees', STAGING, {
     klaster: "'frontoffice'", jabatan: 'jenis_pekerjaan', divisi: "NULLIF(sub_divisi, '')",
     kategori_jabatan: "NULLIF(kategori_jabatan, '')", perusahaan: "NULLIF(perusahaan, '')",
   }],
-  ['backoffice', 'backoffice_employees', 'karyawan', {
+  ['backoffice', 'backoffice_employees', STAGING, {
     klaster: "'backoffice'", kota: 'asal_kota_kabupaten', jabatan: "NULLIF(jabatan, '')", perusahaan: "NULLIF(perusahaan, '')",
   }],
   ['transactions', 'transaction_users', 'transaction_users'],
@@ -48,6 +49,7 @@ export async function moveOldSchemas(advanceSequences) {
     // Readers may go on; a writer that is still running has to wait, so the copy is complete.
     await run(`LOCK TABLE ${plan.map(([schema, table]) => old(schema, table)).join(', ')} IN SHARE MODE`);
     const report = {};
+    await createStaging();
     for (const [schema, table, target, mapped = {}] of plan) {
       const source = await columnsOf(schema, table);
       const select = { ...mapped };
@@ -62,6 +64,9 @@ export async function moveOldSchemas(advanceSequences) {
       if (copied !== n) throw new Error(`${schema}.${table}: ${n} baris, ${copied} tersalin`);
       report[table] = copied;
     }
+    Object.assign(report, await mergeEmployees(STAGING));
+    await dropStaging();
+    await convertScopes();
     await advanceSequences();
     return report;
   }, { ledger: true });

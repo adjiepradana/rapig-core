@@ -34,7 +34,7 @@ const CSRF_HEADER = 'x-requested-with';
 const STATIC = {
   '/': 'index.html', '/index.html': 'index.html', '/style.css': 'style.css', '/app.js': 'app.js', '/fonts/fa-menu.woff2': 'fonts/fa-menu.woff2',
 };
-const CLEAR_DATASETS = ['frontoffice', 'backoffice', 'nasabah', 'semua']; // keep in sync with clusters/clear.js
+const CLEAR_DATASETS = ['karyawan', 'nasabah', 'semua']; // keep in sync with clusters/clear.js
 const ASSETS = loadAssets(PUBLIC_DIR, STATIC);
 const CSP = "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
 const secrets = getSecrets();
@@ -319,7 +319,7 @@ async function api(req, res, path, query, user) {
     return sendJson(res, 200, out);
   }
 
-  // Download: ?dataset=frontoffice|backoffice|nasabah|transaksi|semua&format=csv|json[&sensitive=1]
+  // Download: ?dataset=karyawan|nasabah|transaksi|semua&format=csv|json[&sensitive=1]
   if (a === 'export' && !b && M === 'GET') {
     const dataset = query.get('dataset') ?? '';
     const format = query.get('format') === 'json' ? 'json' : 'csv';
@@ -366,11 +366,6 @@ async function api(req, res, path, query, user) {
     previews.set(user.sub, { id, timer, buffer: pulled.buffer, map, source: pulled.source });
     await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_PULL', detail: { source: pulled.source, pages: pulled.pages, rows: out.totalRows } });
     return sendJson(res, 200, { ...out, previewId: id, pages: pulled.pages });
-  }
-
-  // Menu Karyawan: frontoffice + backoffice in one read-only list; writes use /api/data/{cluster} below
-  if (a === 'karyawan' && M === 'GET' && ['employees', 'stats'].includes(b) && seg.length === 2) {
-    return sendJson(res, 200, await clusterFetch('GET', `/internal/karyawan/${b}${query.size ? '?' + query : ''}`, { actor: user.sub }));
   }
 
   // Data browser: /api/data/{cluster}/... -> cluster service (as admin, audited by the cluster)

@@ -1,5 +1,5 @@
 // Rows for download, using column names the importer understands, so an export can be re-imported.
-// Without `sensitive`, phone numbers are masked and backoffice private data is left out
+// Without `sensitive`, phone numbers are masked and private employee data is left out
 // (such a file is for reporting; it cannot restore the database).
 import { all } from '../dbManager.js';
 import { decrypt, decryptJson, PURPOSE } from '../cryptoVault.js';
@@ -14,17 +14,12 @@ const extra = (r, sensitive) => (r.data_tambahan_enc
   : {});
 
 const DATASETS = {
-  frontoffice: async () => (await all('SELECT * FROM frontoffice_employees ORDER BY id'))
+  karyawan: async (sensitive) => (await all('SELECT * FROM karyawan ORDER BY id'))
     .map((r) => ({
-      klaster: 'frontoffice', nip: r.nip, nama: r.nama_lengkap, jabatan: r.jenis_pekerjaan, cabang: r.cabang_toko,
-      perusahaan: r.perusahaan ?? '', sub_divisi: r.sub_divisi ?? '', kategori_jabatan: r.kategori_jabatan ?? '',
-      provinsi: r.provinsi, kota: r.kota, kecamatan: r.kecamatan, status: r.status_aktif ? 'aktif' : 'nonaktif',
-    })),
-  backoffice: async (sensitive) => (await all('SELECT * FROM backoffice_employees ORDER BY id'))
-    .map((r) => ({
-      klaster: 'backoffice', nip: r.nip, nama: r.nama_lengkap, divisi: r.divisi, asal_kota: r.asal_kota_kabupaten,
-      perusahaan: r.perusahaan ?? '', jabatan: r.jabatan ?? '',
-      ...(sensitive && r.data_sensitif_enc ? decryptJson(r.data_sensitif_enc, PURPOSE.BACKOFFICE_PII) : {}),
+      klaster: 'karyawan', nip: r.nip, nama: r.nama_lengkap, divisi: r.divisi ?? '', jabatan: r.jabatan ?? '',
+      kategori_jabatan: r.kategori_jabatan ?? '', cabang: r.cabang_toko ?? '', perusahaan: r.perusahaan ?? '',
+      provinsi: r.provinsi ?? '', kota: r.kota ?? '', kecamatan: r.kecamatan ?? '', status: r.status_aktif ? 'aktif' : 'nonaktif',
+      ...(sensitive && r.data_sensitif_enc ? decryptJson(r.data_sensitif_enc, PURPOSE.EMPLOYEE_PII) : {}),
     })),
   nasabah: async (sensitive) => (await all('SELECT * FROM transaction_users ORDER BY id'))
     .map((r) => ({

@@ -47,28 +47,28 @@ test('csv / number / date parsing', async () => {
 
 test('preview writes nothing; commit clusters rows; re-upload adds nothing', async () => {
   const preview = await runImport(Buffer.from(CSV), { actor });
-  assert.equal(await count('frontoffice_employees'), 0);
+  assert.equal(await count('karyawan'), 0);
   assert.equal(await count('gold_transactions'), 0);
 
   const done = await runImport(Buffer.from(CSV), { actor, commit: true });
   for (const r of [preview, done]) {
-    assert.deepEqual(Object.values(r.clusters).map((c) => c.inserted), [1, 1, 2]);
+    assert.deepEqual(Object.values(r.clusters).map((c) => c.inserted), [2, 2]);
     assert.equal(r.unclassified, 2); // missing date, unknown category
   }
   assert.equal(await count('transaction_users'), 1);
   assert.equal(await count('gold_transactions'), 3); // HANYA_DAFTAR + beli + jual
-  assert.ok(!(await get('SELECT data_sensitif_enc AS e FROM backoffice_employees')).e.includes('3201'));
+  assert.ok(!(await get('SELECT data_sensitif_enc AS e FROM karyawan WHERE data_sensitif_enc IS NOT NULL')).e.includes('3201'));
   assert.ok((await verifyAuditChain()).valid);
 
   const again = await runImport(Buffer.from(CSV), { actor, commit: true });
-  assert.deepEqual(Object.values(again.clusters).map((c) => c.inserted), [0, 0, 0]);
+  assert.deepEqual(Object.values(again.clusters).map((c) => c.inserted), [0, 0]);
   assert.equal(await count('gold_transactions'), 3);
 });
 
 test('json and sqlite sources; invalid row is rolled back alone', async () => {
-  const json = { karyawan: [{ nip: 'F2', nama: 'A', jabatan: 'Staf Gudang', cabang: 'Toko A' }], nasabah: [{ nama: 'B', no_telepon: '081211112222', provinsi: 'Bali', kota: 'Kota Denpasar', kecamatan: 'X', jenis_transaksi: 'beli', gram: -1, nominal: 5, tanggal: '2026-01-01' }] };
+  const json = { karyawan: [{ nip: 'F 2', nama: 'A', jabatan: 'Staf Gudang', cabang: 'Toko A' }], nasabah: [{ nama: 'B', no_telepon: '081211112222', provinsi: 'Bali', kota: 'Kota Denpasar', kecamatan: 'X', jenis_transaksi: 'beli', gram: -1, nominal: 5, tanggal: '2026-01-01' }] };
   const r = await runImport(Buffer.from(JSON.stringify(json)), { actor, commit: true });
-  assert.equal(r.clusters.frontoffice.failed, 1);
+  assert.equal(r.clusters.karyawan.failed, 1); // a NIP has no spaces
   assert.equal(r.clusters.transactions.failed, 1);
   assert.equal(await count('transaction_users'), 1, 'registration rolled back with its bad record');
 
@@ -78,7 +78,7 @@ test('json and sqlite sources; invalid row is rolled back alone', async () => {
   raw.close();
   const s = await runImport(readFileSync(file), { actor, commit: true });
   assert.equal(s.format, 'sqlite');
-  assert.equal(s.clusters.backoffice.inserted, 1);
+  assert.equal(s.clusters.karyawan.inserted, 1);
 });
 
 test('cached transaction stats are refreshed by every write', async () => {
@@ -132,7 +132,7 @@ test('export round-trips: re-import adds nothing, and masked export hides privat
   const full = await exportData('semua', { sensitive: true });
   for (const file of [JSON.stringify(full), ...Object.values(full).map(toCsv)]) {
     const r = await runImport(Buffer.from(file), { actor, commit: true });
-    assert.deepEqual(Object.values(r.clusters).map((c) => c.inserted + c.failed), [0, 0, 0], JSON.stringify(r.errors));
+    assert.deepEqual(Object.values(r.clusters).map((c) => c.inserted + c.failed), [0, 0], JSON.stringify(r.errors));
     assert.equal(r.unclassified, 0);
   }
   assert.deepEqual(await Promise.all(tables.map(count)), before);
@@ -269,13 +269,13 @@ test('jabatan and divisi are stored as the imported data names them', async () =
     + 'J1;Ani;Supervisor Gerai;Toko B;Bali;Kota Denpasar;Kuta;\n'
     + 'J2;Bima;Staf Pajak;;;;;Kota Bogor\n';
   const r = await runImport(Buffer.from(csv), { actor, commit: true });
-  assert.equal(r.clusters.frontoffice.inserted, 1);
-  assert.equal(r.clusters.backoffice.inserted, 1);
-  assert.equal((await get("SELECT jenis_pekerjaan AS j FROM frontoffice_employees WHERE nip = 'J1'")).j, 'Supervisor Gerai');
-  assert.equal((await get("SELECT divisi AS d FROM backoffice_employees WHERE nip = 'J2'")).d, 'Staf Pajak');
+  assert.equal(r.clusters.karyawan.inserted, 2);
+  const row = (nip) => get('SELECT divisi, jabatan, cabang_toko, kota FROM karyawan WHERE nip = ?', [nip]);
+  assert.deepEqual({ ...await row('J1') }, { divisi: null, jabatan: 'Supervisor Gerai', cabang_toko: 'Toko B', kota: 'Kota Denpasar' });
+  assert.deepEqual({ ...await row('J2') }, { divisi: null, jabatan: 'Staf Pajak', cabang_toko: null, kota: 'Kota Bogor' });
 });
 
-test('external employee API schema (perusahaan, sub_divisi, posisi_jabatan, kategori_jabatan) splits frontoffice and backoffice cleanly', async () => {
+test('external employee API schema (perusahaan, sub_divisi, posisi_jabatan, kategori_jabatan) is stored as one list; head office units are divisions, not branches', async () => {
   const payload = {
     total: 3,
     limit: 100,
@@ -314,51 +314,43 @@ test('external employee API schema (perusahaan, sub_divisi, posisi_jabatan, kate
     ],
   };
   const r = await runImport(Buffer.from(JSON.stringify(payload)), { actor, commit: true });
-  assert.equal(r.clusters.frontoffice.inserted, 1);
-  assert.equal(r.clusters.backoffice.inserted, 2);
-  assert.equal(r.clusters.frontoffice.failed, 0);
-  assert.equal(r.clusters.backoffice.failed, 0);
-  assert.equal(r.unclassified, 0);
+  assert.deepEqual([r.clusters.karyawan.inserted, r.clusters.karyawan.failed, r.unclassified], [3, 0, 0]);
   assert.deepEqual(r.ignoredColumns, []);
-  const fo = (await get("SELECT * FROM frontoffice_employees WHERE nip = 'EMA.0821001'"));
-  assert.equal(fo.jenis_pekerjaan, 'Head');
-  assert.equal(fo.cabang_toko, 'Sunter');
-  assert.equal(fo.perusahaan, 'PT Raja Emas Indonesia');
-  assert.equal(fo.sub_divisi, 'Frontliner');
-  assert.equal(fo.kategori_jabatan, 'Head Store');
-  assert.equal(fo.provinsi, 'Tidak diketahui');
-  const bo1 = (await get("SELECT * FROM backoffice_employees WHERE nip = 'EMA.0121001'"));
-  assert.equal(bo1.divisi, 'Finance');
-  assert.equal(bo1.jabatan, 'Manager (MG)');
-  assert.equal(bo1.perusahaan, 'PT Emas Murni Asli');
-  assert.equal(bo1.asal_kota_kabupaten, 'Tidak diketahui');
-  const bo2 = (await get("SELECT * FROM backoffice_employees WHERE nip = 'EMA.0121002'"));
-  assert.equal(bo2.divisi, 'Admin Finance');
-  assert.equal(bo2.jabatan, 'Leader Area');
+  const row = async (nip) => ({ ...await get('SELECT divisi, jabatan, kategori_jabatan, cabang_toko, perusahaan, provinsi FROM karyawan WHERE nip = ?', [nip]) });
+  assert.deepEqual(await row('EMA.0821001'), {
+    divisi: 'Frontliner', jabatan: 'Head', kategori_jabatan: 'Head Store', cabang_toko: 'Sunter', perusahaan: 'PT Raja Emas Indonesia', provinsi: null });
+  assert.deepEqual(await row('EMA.0121001'), {
+    divisi: 'Finance', jabatan: 'Manager (MG)', kategori_jabatan: 'Manager (MG)', cabang_toko: null, perusahaan: 'PT Emas Murni Asli', provinsi: null });
+  assert.deepEqual(await row('EMA.0121002'), {
+    divisi: 'Admin Finance', jabatan: 'Leader Area', kategori_jabatan: 'Leader Area', cabang_toko: null, perusahaan: 'PT Emas Murni Asli', provinsi: null });
 });
 
-test('jabatan: known types decide the cluster and keep their spelling; unknown ones become new types', async () => {
-  const seed = { karyawan: [
-    { nip: 'T1', nama: 'A', jabatan: 'Penaksir Emas', cabang: 'Toko T', provinsi: 'Bali', kota: 'Kota T', kecamatan: 'T' },
+test('divisi and jabatan keep the known spelling; unknown ones become new types', async () => {
+  const load = (karyawan) => runImport(Buffer.from(JSON.stringify({ karyawan })), { actor, commit: true });
+  const first = await load([
+    { nip: 'T1', nama: 'A', jabatan: 'Penaksir Emas', cabang: 'Toko T' },
     { nip: 'T2', nama: 'B', divisi: 'Pengadaan', asal_kota: 'Kota Bogor' },
-  ] };
-  const first = await runImport(Buffer.from(JSON.stringify(seed)), { actor, commit: true });
-  assert.deepEqual(first.newTypes, { frontoffice: ['Penaksir Emas'], backoffice: ['Pengadaan'] });
-
-  const rows = { karyawan: [
-    // known backoffice type, although the row has a kecamatan (would otherwise mean frontoffice)
-    { nip: 'T3', nama: 'C', jabatan: 'PENGADAAN', kota: 'Kota Bogor', kecamatan: 'Bogor Tengah' },
-    // known frontoffice type, other spelling
-    { nip: 'T4', nama: 'D', jabatan: 'penaksir  emas', cabang: 'Toko T', provinsi: 'Bali', kota: 'Kota T', kecamatan: 'T' },
-    // unknown: placed by columns and added as a new type; the next row reuses it
-    { nip: 'T5', nama: 'E', jabatan: 'Satpam', cabang: 'Toko T', provinsi: 'Bali', kota: 'Kota T', kecamatan: 'T' },
-    { nip: 'T6', nama: 'F', jabatan: 'SATPAM', cabang: 'Toko T', provinsi: 'Bali', kota: 'Kota T', kecamatan: 'T' },
-  ] };
-  const r = await runImport(Buffer.from(JSON.stringify(rows)), { actor, commit: true });
+  ]);
+  assert.deepEqual(first.newTypes, { divisi: ['Pengadaan'], jabatan: ['Penaksir Emas'] });
+  const r = await load([
+    { klaster: 'backoffice', nip: 'T3', nama: 'C', divisi: 'PENGADAAN', jabatan: 'penaksir  emas' }, // an export of an earlier version
+    { klaster: 'frontoffice', nip: 'T5', nama: 'E', jabatan: 'Satpam', cabang: 'Toko T' },
+    { nip: 'T6', nama: 'F', jabatan: 'SATPAM', cabang: 'Toko T' },
+    { nip: 'T1', nama: 'A', divisi: 'IT' },
+  ]);
   assert.deepEqual(r.errors, []);
-  assert.deepEqual([r.clusters.frontoffice.inserted, r.clusters.backoffice.inserted], [3, 1]);
-  assert.deepEqual(r.newTypes, { frontoffice: ['Satpam'], backoffice: [] });
-  const jabatan = async (nip) => (await get('SELECT jenis_pekerjaan AS j FROM frontoffice_employees WHERE nip = ?', [nip]))?.j;
-  assert.deepEqual(await Promise.all(['T4', 'T5', 'T6'].map(jabatan)), ['Penaksir Emas', 'Satpam', 'Satpam']);
-  assert.equal((await get("SELECT divisi FROM backoffice_employees WHERE nip = 'T3'")).divisi, 'Pengadaan');
+  assert.deepEqual([r.clusters.karyawan.inserted, r.clusters.karyawan.skipped], [3, 1]);
+  assert.deepEqual(r.newTypes, { divisi: [], jabatan: ['Satpam'] });
+  const types = async (nip) => Object.values(await get('SELECT divisi, jabatan FROM karyawan WHERE nip = ?', [nip]));
+  assert.deepEqual(await Promise.all(['T3', 'T5', 'T6'].map(types)), [['Pengadaan', 'Penaksir Emas'], [null, 'Satpam'], [null, 'Satpam']]);
+});
+
+test('an export can be imported again', async () => {
+  const { exportData } = await import('../clusters/import/exporter.js');
+  const rows = async () => (await exportData('karyawan', { sensitive: true })).karyawan;
+  const before = await rows();
+  await run('DELETE FROM karyawan');
+  const r = await runImport(Buffer.from(JSON.stringify({ karyawan: before })), { actor, commit: true });
+  assert.equal(r.clusters.karyawan.inserted, before.length);
+  assert.deepEqual(await rows(), before);
 });

@@ -12,8 +12,7 @@
   --brand: #a9741a;          /* gold accent: chrome only, never a data series */
   --brand-ink: #ffffff;
   /* categorical slots 1-3 (validated all-pairs) — one per cluster, fixed */
-  --series-1: #257de0;       /* frontoffice */
-  --series-2: #f47230;       /* backoffice */
+  --series-1: #257de0;       /* karyawan */
   --series-3: #00b894;       /* transactions */
   --seq: #257de0;            /* single-hue magnitude bars */
   /* status (reserved, always paired with icon + label) */
@@ -80,7 +79,7 @@ details.card[open] > summary { margin-bottom: 14px; }
 .kpi { position: relative; }
 .kpi-head { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 10px; }
 .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: none; }
-.swatch.s1 { background: var(--series-1); } .swatch.s2 { background: var(--series-2); } .swatch.s3 { background: var(--series-3); }
+.swatch.s1 { background: var(--series-1); } .swatch.s3 { background: var(--series-3); }
 .kpi-values { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .kpi-values div { display: flex; flex-direction: column; }
 .kpi-values strong { font-size: 20px; }
@@ -141,7 +140,6 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color:
 label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); font-size: 13px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; align-items: end; }
 .form-grid .actions, .form-grid .full { grid-column: 1 / -1; }
-.form-part { display: contents; }
 .filters, .filters-inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .filters input, .filters select { flex: 1 1 140px; }
 .filters-inline input, .filters-inline select { flex: 0 1 160px; }

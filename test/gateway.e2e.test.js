@@ -16,7 +16,7 @@ const dir = mkdtempSync(join(tmpdir(), 're-e2e-'));
 const cfg = join(dir, 'config');
 mkdirSync(cfg);
 const pol = JSON.parse(readFileSync(join(root, 'config/policies.json'), 'utf8'));
-pol.clusters.frontoffice.operatingHours.enabled = false; // tests must not depend on the clock
+pol.clusters.karyawan.operatingHours.enabled = false; // tests must not depend on the clock
 pol.global.rateLimit.max = 100000;
 writeFileSync(join(cfg, 'policies.json'), JSON.stringify(pol));
 
@@ -93,11 +93,11 @@ test('a body signed for one payload cannot be swapped for another', async () => 
 });
 
 test('a key is confined to its scopes and path traversal is refused', async () => {
-  const k = creds.demoBranchKey; // scopes: frontoffice, transactions
-  assert.equal(await code(await signed('GET', '/api/backoffice/users', undefined, k)), 'AUTH_METHOD_NOT_ALLOWED');
+  const k = creds.demoBranchKey; // scopes: karyawan, transactions
+  for (const old of ['frontoffice', 'backoffice']) assert.equal(await code(await signed('GET', `/api/${old}/employees`, undefined, k)), 'ENDPOINT_MERGED');
   // fetch() would normalise %2e%2e client-side, so send the raw path over a plain socket.
   const raw = await new Promise((resolve) => {
-    const ts = String(Date.now()), nonce = randomBytes(16).toString('base64url'), path = '/api/transactions/%2e%2e/backoffice';
+    const ts = String(Date.now()), nonce = randomBytes(16).toString('base64url'), path = '/api/transactions/%2e%2e/karyawan';
     const canon = `GET\n${path}\n${ts}\n${nonce}\n${createHash('sha256').update('').digest('hex')}`;
     http.get({ host: '127.0.0.1', port: GW_PORT, path, headers: { 'x-api-key': k.apiKey, 'x-timestamp': ts, 'x-nonce': nonce,
       'x-signature': createHmac('sha256', k.hmacSecret).update(canon).digest('hex') } }, (res) => {
@@ -209,9 +209,9 @@ test('data clearing: needs the admin password and the typed confirmation, keeps 
   assert.ok((await audit.json()).data.some((r) => r.action === 'DATA_CLEAR'));
 });
 
-test('menu Karyawan lists frontoffice and backoffice together, only through the dashboard', async () => {
+test('karyawan: one list for every division; a branch key only reaches its own branch', async () => {
   const D = `http://127.0.0.1:${GW_PORT + 1000}`;
-  assert.equal((await fetch(`${D}/api/karyawan/employees`)).status, 401);
+  assert.equal((await fetch(`${D}/api/data/karyawan/employees`)).status, 401);
   const login = await fetch(`${D}/api/login`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'rapig-core-dashboard' },
     body: JSON.stringify({ username: 'admin', password: 'e2e-Password-123' }),
@@ -223,30 +223,45 @@ test('menu Karyawan lists frontoffice and backoffice together, only through the 
     });
     return { status: r.status, body: await r.json() };
   };
-  const fo = await dash('POST', '/api/data/frontoffice/employees', {
-    nip: 'KR-1', nama_lengkap: 'Zzkr Andi', jenis_pekerjaan: 'Kasir', sub_divisi: 'Divisi Uji', cabang_toko: 'Toko Uji', provinsi: 'Bali', kota: 'Denpasar', kecamatan: 'Kuta',
+  const api = '/api/data/karyawan';
+  const k = creds.demoBranchKey;
+  const toko = await dash('POST', `${api}/employees`, {
+    nip: 'KR-1', nama_lengkap: 'Zzkr Andi', jabatan: 'Kasir', divisi: 'Divisi Uji', cabang_toko: k.cabang, provinsi: 'Bali', kota: 'Denpasar', kecamatan: 'Kuta',
   });
-  assert.equal(fo.status, 201);
-  assert.equal((await dash('POST', '/api/data/backoffice/employees', {
-    nip: 'KR-2', nama_lengkap: 'zzkr budi', divisi: 'Divisi Uji', asal_kota_kabupaten: 'Depok', data_sensitif: { nik: '3201' },
-  })).status, 201);
+  assert.equal(toko.status, 201);
+  const pusat = await dash('POST', `${api}/employees`, { nip: 'KR-2', nama_lengkap: 'zzkr budi', divisi: 'Divisi Uji', kota: 'Depok', data_sensitif: { nik: '3201' } });
+  assert.equal(pusat.status, 201);
+  assert.equal((await dash('POST', `${api}/employees`, { nip: 'KR-2', nama_lengkap: 'X', divisi: 'Y' })).status, 409, 'a NIP is unique across all divisions');
 
-  const all = (await dash('GET', '/api/karyawan/employees?q=zzkr')).body;
-  assert.deepEqual(all.data.map((r) => [r.nip, r.klaster, r.divisi]), [['KR-1', 'frontoffice', 'Divisi Uji'], ['KR-2', 'backoffice', 'Divisi Uji']]);
+  const all = (await dash('GET', `${api}/employees?q=zzkr`)).body;
+  assert.deepEqual(all.data.map((r) => [r.nip, r.divisi, r.status_aktif, 'klaster' in r]), [['KR-1', 'Divisi Uji', 1, false], ['KR-2', 'Divisi Uji', 1, false]]);
   assert.ok(all.data[1].has_data_sensitif && !JSON.stringify(all).includes('3201') && !JSON.stringify(all).includes('data_sensitif_enc'));
-  assert.ok(all.options.divisi.includes('Divisi Uji'));
-  // one page spans both databases
-  const page2 = (await dash('GET', '/api/karyawan/employees?q=zzkr&limit=1&offset=1')).body;
-  assert.deepEqual([page2.total, page2.data[0].nip], [2, 'KR-2']);
-  assert.equal((await dash('GET', '/api/karyawan/employees?q=zzkr&include_sensitive=1')).body.data[1].data_sensitif.nik, '3201');
+  assert.equal((await dash('GET', `${api}/employees?q=zzkr&include_sensitive=1`)).body.data[1].data_sensitif.nik, '3201');
+  const stats = (await dash('GET', `${api}/stats?group_by=divisi&divisi=Divisi%20Uji`)).body.data;
+  assert.deepEqual(stats, [{ key: 'Divisi Uji', total: 2, aktif: 2, per_jabatan: { Kasir: 1, 'Tidak diisi': 1 } }]);
+  assert.equal((await dash('GET', `${api}/stats?group_by=id`)).status, 400);
 
-  const stats = (await dash('GET', '/api/karyawan/stats?group_by=divisi&divisi=Divisi%20Uji')).body.data;
-  assert.deepEqual(stats, [{ key: 'Divisi Uji', total: 2, frontoffice: 1, backoffice: 1 }]);
-  assert.equal((await dash('GET', '/api/karyawan/stats?group_by=id')).status, 400);
+  // API keys: bound to a branch, and unbound
+  const names = async (key) => (await (await signed('GET', '/api/karyawan/employees?q=zzkr', undefined, key)).json()).data.map((r) => r.nip);
+  const unbound = (await dash('POST', '/api/keys', { label: 'semua cabang', scopes: ['karyawan'] })).body;
+  for (const key of [k, unbound]) {
+    assert.deepEqual(await names(key), ['KR-1']);
+    assert.equal(await code(await signed('GET', `/api/karyawan/employees/${pusat.body.data.id}`, undefined, key)), 'FORBIDDEN');
+    assert.equal(await code(await signed('PATCH', `/api/karyawan/employees/${pusat.body.data.id}`, { jabatan: 'X' }, key)), 'FORBIDDEN');
+    assert.equal(await code(await signed('GET', '/api/karyawan/employees?include_sensitive=1', undefined, key)), 'FORBIDDEN');
+    assert.equal(await code(await signed('POST', '/api/karyawan/employees', { nip: 'KR-3', nama_lengkap: 'X', divisi: 'Y' }, key)), 'FORBIDDEN');
+    assert.equal(await code(await signed('DELETE', `/api/karyawan/employees/${toko.body.data.id}?permanen=1`, undefined, key)), 'FORBIDDEN');
+  }
+  // signed-in users are held to the JWT whitelist, API keys are not
+  const far = { 'x-forwarded-for': '203.0.113.9' };
+  const jwt = (headers = {}) => fetch(`${G}/api/karyawan/employees?q=zzkr`, {
+    headers: { authorization: `Bearer ${adminToken}`, 'x-timestamp': String(Date.now()), 'x-nonce': randomBytes(16).toString('base64url'), ...headers } });
+  assert.equal((await (await jwt()).json()).total, 2);
+  assert.equal(await code(await jwt(far)), 'IP_NOT_ALLOWED');
+  assert.equal((await signed('GET', '/api/karyawan/employees', undefined, k, { headers: far })).status, 200);
 
-  assert.equal((await dash('DELETE', `/api/data/frontoffice/employees/${fo.body.data.id}`)).status, 200);
-  assert.deepEqual((await dash('GET', '/api/karyawan/employees?q=zzkr&status_aktif=0')).body.data.map((r) => r.nip), ['KR-1']);
-  assert.equal((await dash('GET', '/api/karyawan/employees?q=zzkr&status_aktif=1')).body.total, 0);
-
-  assert.equal((await fetch(`${G}/api/karyawan/employees`)).status, 404);
+  assert.equal((await dash('DELETE', `${api}/employees/${pusat.body.data.id}`)).status, 200);
+  assert.deepEqual((await dash('GET', `${api}/employees?q=zzkr&status_aktif=0`)).body.data.map((r) => r.nip), ['KR-2']);
+  assert.equal((await dash('DELETE', `${api}/employees/${pusat.body.data.id}?permanen=1`)).status, 200);
+  assert.equal((await dash('GET', `${api}/employees?q=zzkr`)).body.total, 1);
 });

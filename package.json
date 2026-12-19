@@ -1,7 +1,7 @@
 {
   "name": "rapig-core",
   "version": "1.0.0",
-  "description": "rapig-core — API Gateway & Multi-Cluster Database (native Node.js + PostgreSQL)",
+  "description": "rapig-core — API Gateway & Database Karyawan, Nasabah, Transaksi (native Node.js + PostgreSQL)",
   "type": "module",
   "private": true,
   "engines": {

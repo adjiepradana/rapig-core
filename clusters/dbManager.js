@@ -4,6 +4,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import { SCHEMA, SCHEMA_VERSION } from './schema.js';
+import { upgradeFrom1 } from './mergeEmployees.js';
 
 // COUNT / SUM / BIGINT / NUMERIC as JS numbers: all amounts here are far below 2^53.
 pg.types.setTypeParser(pg.types.builtins.INT8, Number);
@@ -138,7 +139,7 @@ export const isUnavailable = (err) => /^(55P03|40P01|40001|53\d{3}|57P0[1-5]|08\
 
 /* ------------------------------------------------------------------ lifecycle */
 
-/** Waits for the server (it may still be starting), then creates the schema if needed. */
+/** Waits for the server (it may still be starting), then creates or upgrades the schema if needed. */
 export async function initDb({ waitMs = 60_000 } = {}) {
   const deadline = Date.now() + waitMs;
   for (;;) {
@@ -154,6 +155,11 @@ export async function initDb({ waitMs = 60_000 } = {}) {
     await run('CREATE TABLE IF NOT EXISTS skema (versi INTEGER NOT NULL)');
     const versi = (await get('SELECT versi FROM skema'))?.versi;
     if (versi === SCHEMA_VERSION) return;
+    if (versi === 1) {
+      await upgradeFrom1();
+      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
+      return;
+    }
     if (versi !== undefined) throw new Error(`skema database versi ${versi}, aplikasi ini butuh versi ${SCHEMA_VERSION}`);
     await current.getStore().client.query(SCHEMA);
     await run('INSERT INTO skema (versi) VALUES (?)', [SCHEMA_VERSION]);

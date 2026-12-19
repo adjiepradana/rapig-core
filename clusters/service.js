@@ -1,5 +1,5 @@
-// Internal Multi-Cluster Data Engine — 127.0.0.1:9001 (never exposed publicly).
-// Routes: /frontoffice/*, /backoffice/*, /transactions/*, /internal/analytics/summary, /internal/karyawan/*, /internal/health
+// Internal Data Engine — 127.0.0.1:9001 (never exposed publicly).
+// Routes: /karyawan/*, /transactions/*, /internal/analytics/summary, /internal/health
 // Only callers holding the shared internal token (the Gateway and the Dashboard) are accepted.
 import http from 'node:http';
 import { timingSafeEqual, createHash } from 'node:crypto';
@@ -7,8 +7,6 @@ import { closeDb, get, isBadInput, isUnavailable } from './dbManager.js';
 import { getSecrets } from '../shared/secrets.js';
 import { MAX_IMPORT_BYTES } from '../shared/limits.js';
 import { HttpError } from './handlers/common.js';
-import * as frontoffice from './handlers/frontofficeRepo.js';
-import * as backoffice from './handlers/backofficeRepo.js';
 import * as karyawan from './handlers/karyawanRepo.js';
 import * as transactions from './handlers/transactionRepo.js';
 import { runImport } from './import/importer.js';
@@ -19,7 +17,7 @@ import * as nasabah from './handlers/nasabahRepo.js';
 const HOST = process.env.CLUSTER_HOST || '127.0.0.1';
 const PORT = Number(process.env.CLUSTER_PORT || 9001);
 const MAX_BODY = 2 * 1024 * 1024;
-const REPOS = { frontoffice, backoffice, transactions };
+const REPOS = { karyawan, transactions };
 
 const tokenDigest = createHash('sha256').update(getSecrets().internalToken).digest();
 function authorizedInternal(req) {
@@ -81,18 +79,17 @@ function actorFrom(req) {
 }
 
 async function analyticsSummary() {
-  const fo = await frontoffice.summary();
-  const bo = await backoffice.summary();
+  const kr = await karyawan.summary();
   const tx = await transactions.summary();
-  // Merge regional figures from both clusters that carry provinsi.
+  // Merge the regional figures of employees and customers.
   const wilayah = new Map();
-  const slot = (p) => wilayah.get(p) ?? wilayah.set(p, { provinsi: p, karyawanFrontoffice: 0, nasabah: 0, jual: 0, beli: 0, daftar: 0, nominal: 0 }).get(p);
-  for (const r of fo.byProvinsi) slot(r.key).karyawanFrontoffice = r.total;
+  const slot = (p) => wilayah.get(p) ?? wilayah.set(p, { provinsi: p, karyawan: 0, nasabah: 0, jual: 0, beli: 0, daftar: 0, nominal: 0 }).get(p);
+  for (const r of kr.byProvinsi) slot(r.key).karyawan = r.total;
   for (const r of tx.byProvinsi) Object.assign(slot(r.key), { nasabah: r.users, jual: r.jual ?? 0, beli: r.beli ?? 0, daftar: r.daftar ?? 0, nominal: r.nominal ?? 0 });
   return {
     generatedAt: new Date().toISOString(),
-    clusters: { frontoffice: fo, backoffice: bo, transactions: tx },
-    wilayah: [...wilayah.values()].sort((a, b) => b.nominal - a.nominal || b.karyawanFrontoffice - a.karyawanFrontoffice),
+    clusters: { karyawan: kr, transactions: tx },
+    wilayah: [...wilayah.values()].sort((a, b) => b.nominal - a.nominal || b.karyawan - a.karyawan),
   };
 }
 
@@ -113,9 +110,6 @@ const server = http.createServer(async (req, res) => {
     if (head === 'internal') {
       if (rest.join('/') === 'health') return send(res, 200, { status: 'ok', pid: process.pid, uptime: process.uptime() }, startedAt);
       if (rest.join('/') === 'analytics/summary' && req.method === 'GET') return send(res, 200, await analyticsSummary(), startedAt);
-      if (rest[0] === 'karyawan') {
-        return send(res, 200, await karyawan.handle({ method: req.method, segments: rest.slice(1), query: url.searchParams, actor: actorFrom(req) }), startedAt);
-      }
       if (rest.join('/') === 'export' && req.method === 'GET') {
         return send(res, 200, await exportData(url.searchParams.get('dataset'), { sensitive: url.searchParams.get('sensitive') === '1' }), startedAt);
       }

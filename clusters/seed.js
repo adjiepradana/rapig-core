@@ -1,8 +1,7 @@
 // Demo data (deterministic PRNG) so the dashboard has something to show on first run.
 // Runs only when the cluster tables are empty. Opt in with SEED_DEMO=1.
 import { get, transaction } from './dbManager.js';
-import { insertEmployees as insertFrontoffice } from './handlers/frontofficeRepo.js';
-import { buildEmployee, insertEmployees as insertBackoffice } from './handlers/backofficeRepo.js';
+import { buildEmployee, insertEmployees } from './handlers/karyawanRepo.js';
 import { appendAudit, buildUser, insertRecords, insertUsers, FLAG_OF } from './handlers/transactionRepo.js';
 
 function prng(seed) {
@@ -38,33 +37,32 @@ export const seedDemoData = () => transaction(async () => {
   const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
   const name = () => `${pick(FIRST)} ${pick(LAST)}`;
   const report = {};
+  const actor = { id: 'system:seed', type: 'system' };
 
-  if (await isEmpty('frontoffice_employees')) {
+  if (await isEmpty('karyawan')) {
     const rows = [];
     for (const [provinsi, kota, kecs] of WILAYAH) for (const kecamatan of kecs) {
-      for (const jenis_pekerjaan of ['kepala_toko', 'kasir', 'kasir', 'penaksir', 'penaksir']) {
+      for (const jabatan of ['kepala_toko', 'kasir', 'kasir', 'penaksir', 'penaksir']) {
         rows.push({
-          nip: `FO${String(rows.length + 1).padStart(5, '0')}`, nama_lengkap: name(), jenis_pekerjaan,
+          nip: `RE${String(rows.length + 1).padStart(5, '0')}`, nama_lengkap: name(), jabatan, divisi: 'OPERASIONAL TOKO',
           cabang_toko: `Raja Emas ${kecamatan}`, provinsi, kota, kecamatan, status_aktif: rnd() < 0.94 ? 1 : 0,
         });
       }
     }
-    report.frontoffice = await insertFrontoffice(rows);
-  }
-
-  if (await isEmpty('backoffice_employees')) {
-    report.backoffice = await insertBackoffice(Array.from({ length: 40 }, (_, i) => buildEmployee({
-      nip: `BO${String(i + 1).padStart(5, '0')}`, nama_lengkap: name(), divisi: DIVISI[i % DIVISI.length], asal_kota_kabupaten: pick(ASAL),
-      data_sensitif: {
-        nik: `32${String(Math.floor(rnd() * 1e14)).padStart(14, '0')}`,
-        alamat: `Jl. ${pick(LAST)} No. ${1 + Math.floor(rnd() * 120)}`,
-        no_rekening: String(Math.floor(rnd() * 1e10)).padStart(10, '0'),
-      },
-    })));
+    for (let i = 0; i < 40; i++) {
+      rows.push(buildEmployee({
+        nip: `RE${String(rows.length + 1).padStart(5, '0')}`, nama_lengkap: name(), divisi: DIVISI[i % DIVISI.length], jabatan: 'staf', kota: pick(ASAL),
+        data_sensitif: {
+          nik: `32${String(Math.floor(rnd() * 1e14)).padStart(14, '0')}`,
+          alamat: `Jl. ${pick(LAST)} No. ${1 + Math.floor(rnd() * 120)}`,
+          no_rekening: String(Math.floor(rnd() * 1e10)).padStart(10, '0'),
+        },
+      }, actor));
+    }
+    report.karyawan = await insertEmployees(rows);
   }
 
   if (await isEmpty('transaction_users')) {
-    const actor = { id: 'system:seed', type: 'system' };
     const now = Date.now();
     const users = [];
     const records = [];

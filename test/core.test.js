@@ -16,7 +16,7 @@ const { checkOperatingHours, upstreamDeadline } = await import('../gateway/middl
 const { ipAllowed, normalizeIp } = await import('../gateway/middlewares/security.js');
 const { signJwt, verifyJwt } = await import('../shared/jwt.js');
 const { encrypt, decrypt, blindIndex } = await import('../clusters/cryptoVault.js');
-const { validatePolicies } = await import('../shared/policies.js');
+const { validatePolicies, upgradePolicies } = await import('../shared/policies.js');
 const { hashPassword, verifyPassword } = await import('../shared/passwords.js');
 
 test('token bucket enforces bytes/sec precisely', async () => {
@@ -152,11 +152,28 @@ test('policy validation', () => {
   const base = JSON.parse(readFileSync(new URL('../config/policies.json', import.meta.url)));
   assert.ok(validatePolicies(base).ok, validatePolicies(base).errors.join());
   const bad = structuredClone(base);
-  bad.clusters.frontoffice.timeoutMs = 5;
-  bad.clusters.backoffice.ipWhitelist = ['999.1.1.1'];
+  bad.clusters.karyawan.timeoutMs = 5;
+  bad.clusters.karyawan.ipWhitelistJwt = ['999.1.1.1'];
   bad.clusters.transactions.auth = ['basic'];
   bad.global.timezone = 'Mars/Olympus';
   const r = validatePolicies(bad);
   assert.equal(r.ok, false);
   assert.equal(r.errors.length, 4, r.errors.join('\n'));
+});
+
+test('a policies.json with frontoffice and backoffice becomes one karyawan policy without loosening head office access', () => {
+  const now = JSON.parse(readFileSync(new URL('../config/policies.json', import.meta.url)));
+  const { ipWhitelistJwt, ...common } = now.clusters.karyawan;
+  const old = { ...now, clusters: {
+    frontoffice: { ...common, timeoutMs: 2500, rateLimit: { windowMs: 60000, max: 7 } },
+    backoffice: { ...common, timeoutMs: 9000, auth: ['jwt'], ipWhitelist: ['10.0.0.0/8'], requireNonce: false },
+    transactions: now.clusters.transactions,
+  } };
+  const { ok, errors, value } = validatePolicies(upgradePolicies(old));
+  assert.ok(ok, errors.join());
+  assert.deepEqual(Object.keys(value.clusters), ['karyawan', 'transactions']);
+  const k = value.clusters.karyawan;
+  assert.deepEqual([k.timeoutMs, k.rateLimit.max, k.ipWhitelist, k.ipWhitelistJwt, k.auth, k.requireNonce],
+    [9000, 7, [], ['10.0.0.0/8'], ['apikey', 'jwt'], true]);
+  assert.equal(upgradePolicies(now), now);
 });

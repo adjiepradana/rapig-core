@@ -1,5 +1,5 @@
 // Master orchestrator: bootstraps secrets & databases, then runs three isolated processes
-//   clusters/service.js     (127.0.0.1:9001)  Multi-Cluster Data Engine
+//   clusters/service.js     (127.0.0.1:9001)  Data Engine
 //   gateway/server.js       (:8080)           Public API Gateway
 //   dashboard/adminServer.js (:3000)          Admin Dashboard & Control Plane
 // and relays IPC between them:
@@ -45,7 +45,7 @@ try {
 if (await isFirstRun()) {
   const password = process.env.ADMIN_PASSWORD || randomBytes(12).toString('base64url');
   await createUser({ username: process.env.ADMIN_USERNAME || 'admin', password, role: 'admin' });
-  const key = await createApiKey({ label: 'Demo kasir app — Raja Emas Kebayoran Baru', cabangToko: 'Raja Emas Kebayoran Baru', scopes: ['frontoffice', 'transactions'] });
+  const key = await createApiKey({ label: 'Demo kasir app — Raja Emas Kebayoran Baru', cabangToko: 'Raja Emas Kebayoran Baru', scopes: ['karyawan', 'transactions'] });
   const creds = {
     note: 'Generated on first run. Move these somewhere safe and delete this file.',
     dashboard: { url: 'http://127.0.0.1:3000', username: process.env.ADMIN_USERNAME || 'admin', password },

@@ -1,4 +1,4 @@
-// Maps a raw row (any column naming) to one cluster + the body that cluster expects.
+// Maps a raw row (any column naming) to an employee or a customer / transaction, with the body that API expects.
 const COLUMNS = {
   klaster: ['klaster', 'cluster'],
   nip: ['nip', 'id_karyawan', 'kode_karyawan'],
@@ -106,9 +106,6 @@ export function parseWaktu(v) {
   return Number.isNaN(t.getTime()) || t.getTime() > Date.now() + 86_400_000 ? null : t.toISOString();
 }
 
-/** The stored spelling of a known type, so "KASIR" joins the existing "Kasir" instead of making a new type. */
-const canonical = (types, value) => (value === undefined ? value : types.get(typeKey(value)) ?? value.replace(/\s+/g, ' '));
-
 function normalize(record) {
   const f = {};
   for (const [column, raw] of Object.entries(record)) {
@@ -120,13 +117,15 @@ function normalize(record) {
   return f;
 }
 
-const HQ_BRANCHES = new Set([
+// Some employee APIs put head office units in `cabang`. Those are divisions, not branches: as a cabang_toko they
+// would also be visible to API keys.
+const HQ_UNITS = new Set([
   'finance', 'hrga', 'operational', 'marketing & creative', 'rci',
   'gudang citra', 'host live', 'produksi lm', 'top level management', 'pengawas project',
 ]);
-const STORE_SUB_DIVISI = new Set([
-  'frontliner', 'security', 'satpam', 'komandan security', 'koordinator la', 'leader area',
-]);
+const CLUSTER_ALIAS = {
+  karyawan: 'karyawan', frontoffice: 'karyawan', backoffice: 'karyawan', transactions: 'transactions', transaksi: 'transactions',
+};
 
 /** Comparison key of a jabatan / divisi value: "Kepala  Toko", "kepala_toko" and "KEPALA TOKO" are the same type. */
 export const typeKey = (v) => key(v).replace(/_/g, ' ');
@@ -134,67 +133,33 @@ export const typeKey = (v) => key(v).replace(/_/g, ' ');
 /**
  * Returns { cluster, body, waktu? } or { error }.
  * Order: explicit "klaster" column -> employee columns -> transaction fields.
- * known = { frontoffice: Map, backoffice: Map } of typeKey -> stored spelling of the jabatan / divisi
- * types already in the data. A plain "jabatan" that matches one side's types goes to that side and
- * takes its stored spelling; an unknown one is placed by its columns (a branch, cabang / kecamatan,
- * means frontoffice, otherwise backoffice) and becomes a new type there.
- * External employee APIs that put both branch and HQ units in `cabang` are split using HQ unit
- * names and store-floor `sub_divisi` values.
  */
-export function classify(record, known = { frontoffice: new Map(), backoffice: new Map() }) {
+export function classify(record) {
   const f = normalize(record);
-  const atBranch = Boolean(f.cabang_toko || f.kecamatan);
-  const hasExternalMeta = Boolean(f.perusahaan || f.sub_divisi || f.kategori_jabatan || Object.keys(record).some((c) => key(c) === 'posisi_jabatan'));
-  const cabangLower = (f.cabang_toko ?? '').trim().toLowerCase();
-  const subLower = (f.sub_divisi ?? '').trim().toLowerCase();
-  const externalSplit = hasExternalMeta && atBranch && !f.jenis_pekerjaan && !f.divisi;
-  const externalFront = externalSplit && !HQ_BRANCHES.has(cabangLower) && (!subLower || STORE_SUB_DIVISI.has(subLower));
-  const jabatan = f.jabatan ?? f.kategori_jabatan;
-  const jabatanKey = jabatan && typeKey(jabatan);
-  const knownFront = Boolean(jabatanKey && known.frontoffice.has(jabatanKey));
-  const knownBack = Boolean(jabatanKey && known.backoffice.has(jabatanKey));
-  const byColumns = knownFront === knownBack; // unknown jabatan, or a name used on both sides
-  const isFront = externalSplit ? externalFront
-    : Boolean(f.jenis_pekerjaan || (jabatan && !f.divisi && (byColumns ? atBranch : knownFront)));
-  const isBack = externalSplit ? !externalFront
-    : Boolean(f.divisi || (f.sub_divisi && !atBranch) || (jabatan && !f.jenis_pekerjaan && (byColumns ? !atBranch && (f.asal || f.kota) : knownBack)));
+  const jabatan = f.jenis_pekerjaan ?? f.jabatan ?? f.kategori_jabatan;
+  const isEmployee = Boolean(f.jenis_pekerjaan || f.divisi || f.sub_divisi
+    || (jabatan && (f.nip || f.cabang_toko || f.kecamatan || f.kota || f.asal))
+    || (f.perusahaan && (f.cabang_toko || f.kecamatan)));
   const isTx = Boolean(f.jenis_aktivitas || f.gramasi || (f.no_telepon && !f.nip));
 
-  let cluster = f.klaster ? { frontoffice: 'frontoffice', backoffice: 'backoffice', transactions: 'transactions', transaksi: 'transactions' }[key(f.klaster)] : null;
-  if (f.klaster && !cluster) return { error: 'nilai kolom klaster tidak dikenal' };
+  const cluster = f.klaster ? CLUSTER_ALIAS[key(f.klaster)] : (isEmployee ? 'karyawan' : isTx ? 'transactions' : null);
   if (!cluster) {
-    if (isFront && isBack) return { error: 'ambigu: cocok dengan frontoffice dan backoffice (tambahkan kolom klaster)' };
-    if (isFront) cluster = 'frontoffice';
-    else if (isBack) cluster = 'backoffice';
-    else if (isTx) cluster = 'transactions';
-    else return { error: 'tidak cocok dengan kategori mana pun (karyawan perlu jabatan + cabang, atau divisi/jabatan + asal kota; transaksi perlu aktivitas/no_telepon)' };
+    return { error: f.klaster ? 'nilai kolom klaster tidak dikenal'
+      : 'tidak cocok dengan kategori mana pun (karyawan perlu divisi atau jabatan; transaksi perlu aktivitas/no_telepon)' };
   }
 
-  if (cluster === 'frontoffice') {
-    const jenis = canonical(known.frontoffice, f.jenis_pekerjaan ?? f.jabatan ?? f.kategori_jabatan);
-    return {
-      cluster,
-      body: {
-        nip: f.nip, nama_lengkap: f.nama, jenis_pekerjaan: jenis,
-        cabang_toko: f.cabang_toko,
-        perusahaan: f.perusahaan, sub_divisi: f.sub_divisi, kategori_jabatan: f.kategori_jabatan,
-        provinsi: f.provinsi ?? (hasExternalMeta ? 'Tidak diketahui' : undefined),
-        kota: f.kota ?? (hasExternalMeta ? 'Tidak diketahui' : undefined),
-        kecamatan: f.kecamatan ?? (hasExternalMeta ? 'Tidak diketahui' : undefined),
-        status_aktif: f.status_aktif && (STATUS_ALIAS[key(f.status_aktif)] ?? f.status_aktif),
-      },
-    };
-  }
-  if (cluster === 'backoffice') {
-    const divisi = canonical(known.backoffice, f.divisi ?? f.sub_divisi ?? f.cabang_toko ?? f.jabatan ?? f.kategori_jabatan);
+  if (cluster === 'karyawan') {
+    const headOffice = HQ_UNITS.has((f.cabang_toko ?? '').toLowerCase());
     const secret = Object.fromEntries(SENSITIVE.filter((k) => f[k]).map((k) => [k, f[k]]));
     return {
       cluster,
       body: {
-        nip: f.nip, nama_lengkap: f.nama, divisi,
-        asal_kota_kabupaten: f.asal ?? f.kota ?? (hasExternalMeta ? 'Tidak diketahui' : undefined),
-        perusahaan: f.perusahaan,
-        jabatan: f.jabatan ?? f.kategori_jabatan ?? f.jenis_pekerjaan,
+        nip: f.nip, nama_lengkap: f.nama, jabatan,
+        divisi: f.divisi ?? f.sub_divisi ?? (headOffice ? f.cabang_toko : undefined),
+        kategori_jabatan: f.kategori_jabatan,
+        cabang_toko: headOffice ? undefined : f.cabang_toko,
+        perusahaan: f.perusahaan, provinsi: f.provinsi, kota: f.kota ?? f.asal, kecamatan: f.kecamatan,
+        status_aktif: f.status_aktif && (STATUS_ALIAS[key(f.status_aktif)] ?? f.status_aktif),
         data_sensitif: Object.keys(secret).length ? secret : undefined,
       },
     };

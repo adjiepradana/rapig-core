@@ -1,6 +1,6 @@
 # rapig-core
 
-rapig-core — Native API Gateway & Multi-Cluster DB
+rapig-core — Native API Gateway & database karyawan, nasabah, dan transaksi
 
 Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan **Node.js** (`node:http`, `node:stream`, `node:crypto`) dan **PostgreSQL**. Satu-satunya dependensi adalah [`pg`](https://www.npmjs.com/package/pg), klien PostgreSQL.
 
@@ -75,8 +75,7 @@ Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan *
        |
        v
   Impor --> dikelompokkan otomatis
-       |       |-- jabatan + cabang / kecamatan --> karyawan (cabang toko)
-       |       |-- divisi, atau jabatan tanpa cabang --> karyawan (kantor pusat)
+       |       |-- divisi / jabatan --> karyawan
        |       `-- nomor telepon / jual / beli --> nasabah & transaksi
        v
   Export --> CSV / JSON (bisa diimpor lagi bila data sensitif disertakan)
@@ -101,12 +100,12 @@ Saat pertama kali dijalankan, `main.js` membuat:
 
 - `data/.secrets.json`: master key AES, secret JWT, dan token internal (mode 600). Bisa diganti lewat env `RAPIG_MASTER_KEY`, `RAPIG_JWT_SECRET`, `RAPIG_INTERNAL_TOKEN`.
 - `data/bootstrap-credentials.json`: password admin dashboard + API key demo cabang. **Pindahkan isinya ke tempat aman lalu hapus berkasnya.**
-- Data demo di ketiga klaster, hanya jika dijalankan dengan `SEED_DEMO=1` (default: database kosong).
+- Data demo (karyawan, nasabah, transaksi), hanya jika dijalankan dengan `SEED_DEMO=1` (default: database kosong).
 
 | Proses | Alamat | Berkas |
 |---|---|---|
 | Public API Gateway | `127.0.0.1:8080` (`0.0.0.0` bila TLS aktif) | `gateway/server.js` |
-| Multi-Cluster Data Engine | `127.0.0.1:9001` (privat) | `clusters/service.js` |
+| Data Engine | `127.0.0.1:9001` (privat) | `clusters/service.js` |
 | Admin Dashboard & Control Plane | `127.0.0.1:3000` | `dashboard/adminServer.js` |
 
 Env lain: `GATEWAY_PORT`, `GATEWAY_HOST` (default lokal saja; terbuka ke jaringan otomatis bila TLS aktif — jangan set `0.0.0.0` tanpa TLS kecuali di dalam VPN atau di belakang proxy HTTPS), `DASHBOARD_HOST` (default 127.0.0.1, buka hanya lewat VPN), `TLS_KEY_PATH` + `TLS_CERT_PATH` (gateway HTTPS), `DASHBOARD_SECURE_COOKIE=1`.
@@ -125,13 +124,12 @@ Semua data ada di **satu database** yang ditunjuk `DATABASE_URL` (atau variabel 
 
 | Tabel | Isi |
 |---|---|
-| `karyawan` | Karyawan semua divisi. Kolom `klaster`: `frontoffice` = cabang toko, `backoffice` = kantor pusat |
-| `frontoffice_employees`, `backoffice_employees` | View atas `karyawan` dengan nama kolom yang dipakai masing-masing API; bukan salinan data |
+| `karyawan` | Karyawan semua divisi. `cabang_toko` kosong berarti tidak bertugas di cabang |
 | `transaction_users`, `gold_transactions`, `audit_trail` | Nasabah, ledger transaksi, jejak audit |
 | `rollup_users`, `rollup_ledger` | Angka ringkasan, diisi trigger |
 | `api_keys`, `admin_users`, `audit_logs`, `revoked_sessions`, `used_nonces` | Akses dan log |
 
-**Pindah dari versi sebelumnya.** Otomatis saat start pertama, selama tabel baru masih kosong. ID, akun, API key, dan rantai audit ikut. Semuanya dalam satu transaksi dan jumlah baris tiap tabel dicocokkan; bila gagal, aplikasi berhenti dan tidak ada yang tersimpan setengah. Data lama hanya dibaca.
+**Pindah dari versi sebelumnya.** Otomatis saat start pertama, selama tabel baru masih kosong. Akun, API key, nasabah, transaksi (dengan ID yang sama), dan rantai audit ikut. Semuanya dalam satu transaksi dan jumlah baris tiap tabel dicocokkan; bila gagal, aplikasi berhenti dan tidak ada yang tersimpan setengah. Data lama hanya dibaca.
 
 | Versi lama | Letak data | Dikenali dari |
 |---|---|---|
@@ -139,6 +137,15 @@ Semua data ada di **satu database** yang ditunjuk `DATABASE_URL` (atau variabel 
 | SQLite | `control.db` dkk. di folder data | berkas `control.db` |
 
 Bila keduanya ada, yang dipakai skema PostgreSQL. Kecuali bila skema itu hanya berisi akun dan log sedangkan SQLite berisi karyawan atau nasabah: aplikasi berhenti dan meminta Anda memilih dengan `RAPIG_PINDAH_DARI=sqlite` atau `RAPIG_PINDAH_DARI=postgres`.
+
+**Karyawan frontoffice dan backoffice disatukan** saat pemindahan itu, juga bila database sudah memakai tabel `karyawan` versi sebelumnya. Ringkasannya tercetak di log saat start:
+
+- ID karyawan frontoffice tetap. ID karyawan backoffice berubah: ID lama ditambah ID frontoffice terbesar. Aplikasi lain sebaiknya mengacu ke NIP.
+- NIP sekarang unik untuk semua karyawan. NIP **dan** nama sama di kedua sisi dianggap satu orang dan digabung: data cabang yang aktif didahulukan, kolom kosong diisi dari sisi lain (`orang_sama_digabung`).
+- NIP sama tetapi namanya berbeda dianggap dua orang. Yang dari backoffice diberi akhiran, mis. `EMA01-BO7` (`nip_kembar_diberi_akhiran_BO`). Cari `-BO` di menu Karyawan, lalu betulkan dengan `PATCH /api/karyawan/employees/:id`.
+- Karyawan backoffice dulu tidak punya status; semuanya menjadi aktif.
+- Cakupan `frontoffice` pada API key menjadi `karyawan`; role `backoffice` menjadi `karyawan`. Semua pengguna harus login sekali lagi.
+- Bila ada orang yang digabung saat naik dari versi bertabel `karyawan`, data aslinya disimpan di tabel `karyawan_lama`. Hapus setelah diperiksa.
 
 Yang perlu dipastikan:
 
@@ -173,8 +180,8 @@ Semua aplikasi lain berbicara ke **satu pintu**: gateway (`:8080`). Gateway meme
 2. **Buat API key** untuk aplikasi yang akan memanggil: dashboard → menu **Akses** (*API Key & Pengguna*) → *Buat API key cabang*. Isi:
    - *Label*: nama aplikasi (mis. `Aplikasi kasir Bandung`).
    - *Cabang*: isi bila key milik satu cabang. Key bercabang hanya melihat dan mengubah data cabangnya sendiri; kosongkan untuk aplikasi pusat.
-   - *Scope*: klaster yang boleh dipanggil. Pilih `frontoffice` dan/atau `transactions`. Klaster `backoffice` tidak menerima API key sama sekali, hanya JWT, jadi mencentangnya tidak berguna.
-   - Klik *Buat kunci*. Untuk akun JWT (admin atau backoffice), pakai *Tambah pengguna* di halaman yang sama.
+   - *Scope*: klaster yang boleh dipanggil. Pilih `karyawan` dan/atau `transactions`.
+   - Klik *Buat kunci*. Untuk akun JWT (admin atau karyawan), pakai *Tambah pengguna* di halaman yang sama.
 3. **Salin `apiKey` dan `hmacSecret`**. Keduanya hanya tampil **sekali**. Kehilangan secret berarti harus membuat key baru.
 4. **Tes koneksi** tanpa kredensial: `curl http://127.0.0.1:8080/health` → `{"status":"ok",...}` (alias `/healthz`).
 5. **Panggilan pertama** dengan klien siap pakai (lihat bagian 4):
@@ -192,9 +199,9 @@ Untuk produksi: pasang di belakang HTTPS (`TLS_KEY_PATH` + `TLS_CERT_PATH`, atau
 |---|---|---|
 | Untuk | aplikasi cabang / aplikasi lain (server ke server) | admin dan sistem pusat |
 | Didapat dari | dashboard → Akses | `POST /auth/token` dengan username + password admin |
-| Klaster | `frontoffice`, `transactions` | semua klaster sesuai role; **satu-satunya** cara ke `backoffice` |
+| Klaster | sesuai scope key; `karyawan` hanya yang punya cabang | semua klaster sesuai role; **satu-satunya** cara ke karyawan tanpa cabang dan `data_sensitif` |
 | Masa berlaku | sampai dicabut | 1 jam |
-| `X-Timestamp` + `X-Nonce` | **wajib**, plus `X-Signature` | wajib untuk klaster dengan `requireNonce` (frontoffice, transactions) |
+| `X-Timestamp` + `X-Nonce` | **wajib**, plus `X-Signature` | wajib untuk klaster dengan `requireNonce` (bawaan: semua) |
 | Terikat cabang | ya, bila key dibuat dengan cabang | tidak |
 
 Tanpa kredensial, gateway menjawab `401 UNAUTHENTICATED`. Kredensial benar tetapi klaster di luar scope → `403`.
@@ -278,9 +285,9 @@ Bahasa lain (PHP, Java, Go, C#) cukup mengikuti lima baris kanonik di atas; semu
 ```bash
 curl -X POST http://127.0.0.1:8080/auth/token -H 'Content-Type: application/json' \
      -d '{"username":"admin","password":"…"}'
-# → {"access_token":"eyJ…","token_type":"Bearer","expires_in":3600,"role":"admin","scopes":["frontoffice","backoffice","transactions"]}
+# → {"access_token":"eyJ…","token_type":"Bearer","expires_in":3600,"role":"admin","scopes":["karyawan","transactions"]}
 
-curl http://127.0.0.1:8080/api/backoffice/employees \
+curl http://127.0.0.1:8080/api/karyawan/employees \
      -H "Authorization: Bearer $TOKEN" \
      -H "X-Timestamp: $(date +%s%3N)" -H "X-Nonce: $(openssl rand -hex 16)"
 ```
@@ -293,10 +300,18 @@ Daftar selalu berbentuk `{ "data": [...], "total": N, "limit": L, "offset": O }`
 
 | Klaster | Endpoint |
 |---|---|
-| frontoffice | `GET/POST /frontoffice/employees`, `GET/PATCH/DELETE /frontoffice/employees/:id` (DELETE = nonaktifkan), `GET /frontoffice/stats?group_by=provinsi\|kota\|kecamatan\|cabang_toko\|jenis_pekerjaan` (tiap baris berisi `per_jenis_pekerjaan`: jumlah per jabatan yang ada di data). Filter: `provinsi, kota, kecamatan, jenis_pekerjaan, cabang_toko, status_aktif, q` |
-| backoffice | `GET/POST /backoffice/employees`, `GET/PATCH/DELETE /backoffice/employees/:id`, `GET /backoffice/stats?group_by=divisi\|asal_kota_kabupaten\|matrix`. `?include_sensitive=1` (khusus admin) mendekripsi `data_sensitif` |
+| karyawan | `GET/POST /karyawan/employees`, `GET/PATCH/DELETE /karyawan/employees/:id` (DELETE = nonaktifkan; `?permanen=1` khusus admin = hapus), `GET /karyawan/stats?group_by=divisi\|jabatan\|kategori_jabatan\|cabang_toko\|perusahaan\|provinsi\|kota\|kecamatan\|matrix` (tiap baris berisi `total`, `aktif`, `per_jabatan`). Filter: kolom yang sama, `status_aktif`, `q`. `?include_sensitive=1` (khusus admin) mendekripsi `data_sensitif` |
 | transactions | `GET/POST /transactions/users` (POST = pendaftaran + log `HANYA_DAFTAR`), `GET/PATCH /transactions/users/:id`, `GET /transactions/users/:id/transactions`, `GET/POST /transactions/records` (`JUAL_EMAS`/`BELI_EMAS`), `GET /transactions/stats`, `GET /transactions/audit[/verify]` (khusus admin) |
 | nasabah (alias) | `/api/nasabah/...`, lihat [API Nasabah](#api-nasabah) |
+
+**Pindah dari `/api/frontoffice` dan `/api/backoffice`.** Kedua alamat itu sudah tidak ada dan menjawab `410 ENDPOINT_MERGED`. Ganti dengan `/api/karyawan`; nama kolomnya:
+
+| Lama | Baru |
+|---|---|
+| frontoffice `jenis_pekerjaan` | `jabatan` |
+| frontoffice `sub_divisi` | `divisi` |
+| backoffice `asal_kota_kabupaten` | `kota` |
+| `per_jenis_pekerjaan` di `/stats` | `per_jabatan` |
 
 **Field wajib per resource**
 
@@ -304,8 +319,7 @@ Daftar selalu berbentuk `{ "data": [...], "total": N, "limit": L, "offset": O }`
 |---|---|
 | Nasabah (`POST /api/nasabah`) | `nama_user`, `no_telepon` (format `08…`, 9–14 digit), `provinsi`, `kota_kabupaten`, `kecamatan`; opsional `data_tambahan` |
 | Transaksi (`POST /api/transactions/records`) | `user_id`, `jenis_aktivitas` (`JUAL_EMAS`\|`BELI_EMAS`), `gramasi` (> 0), `nominal` (Rupiah, bilangan bulat) |
-| Karyawan frontoffice | `nip`, `nama_lengkap`, `jenis_pekerjaan` (jabatan, teks bebas maks. 80 karakter, disimpan sesuai data), `cabang_toko`, `provinsi`, `kota`, `kecamatan` |
-| Karyawan backoffice | `nip`, `nama_lengkap`, `divisi` (teks bebas maks. 80 karakter, disimpan sesuai data), `asal_kota_kabupaten`; opsional `data_sensitif` (objek, tersimpan terenkripsi) |
+| Karyawan (`POST /api/karyawan/employees`) | `nip` (unik), `nama_lengkap`, dan `divisi` atau `jabatan` (teks bebas maks. 80 karakter, disimpan sesuai data). Opsional: `cabang_toko` (wajib bila memakai API key), `kategori_jabatan`, `perusahaan`, `provinsi`, `kota`, `kecamatan`, `status_aktif`, `data_sensitif` (objek, tersimpan terenkripsi; tidak bisa lewat API key) |
 
 **Contoh: mendaftarkan nasabah lalu mencatat pembelian emas**
 
@@ -344,23 +358,30 @@ Semua error berbentuk:
 | 403 | `IP_NOT_ALLOWED`, `OUTSIDE_OPERATING_HOURS` | Whitelist IP atau jam operasional klaster (Kebijakan) |
 | 404 | `NOT_FOUND`, `UNKNOWN_CLUSTER` | Rute atau data tidak ada. Untuk key bercabang, nasabah dan transaksi milik cabang lain juga dijawab 404 |
 | 405 | `METHOD_NOT_ALLOWED` | Mis. mengubah ledger |
-| 409 | `REPLAY_DETECTED`, `DUPLICATE_PHONE` | Nonce dipakai ulang; nomor telepon sudah terdaftar |
-| 413 | `PAYLOAD_TOO_LARGE`, `IMPORT_TOO_MANY_ROWS` | Body melebihi batas klaster (frontoffice 512 KB, lainnya 1 MB); impor API maks. 1000 baris |
+| 410 | `ENDPOINT_MERGED` | Alamat lama `/api/frontoffice` atau `/api/backoffice`; pakai `/api/karyawan` |
+| 409 | `REPLAY_DETECTED`, `DUPLICATE_PHONE`, `DUPLICATE_NIP` | Nonce dipakai ulang; nomor telepon atau NIP sudah terdaftar |
+| 413 | `PAYLOAD_TOO_LARGE`, `IMPORT_TOO_MANY_ROWS` | Body melebihi batas klaster (bawaan 1 MB); impor API maks. 1000 baris |
 | 422 | `VALIDATION_FAILED` | Field salah; rinciannya di `error.details` |
 | 429 | `RATE_LIMITED` | Terlalu sering; tunggu sebanyak header `Retry-After` (detik) |
-| 502 / 503 / 504 | `BAD_GATEWAY`, `CLUSTER_DISABLED`, `DB_BUSY`, `UPSTREAM_TIMEOUT` | Engine tidak tersedia, klaster dimatikan lewat Kebijakan, database sibuk, atau lewat batas waktu (frontoffice 2,5 detik, transactions 3 detik, backoffice 10 detik) |
+| 502 / 503 / 504 | `BAD_GATEWAY`, `CLUSTER_DISABLED`, `DB_BUSY`, `UPSTREAM_TIMEOUT` | Engine tidak tersedia, klaster dimatikan lewat Kebijakan, database sibuk, atau lewat batas waktu (karyawan 10 detik, transactions 3 detik) |
 
-**Rate limit** diterapkan tiga lapis: per IP (bawaan 600/menit), per identitas per klaster (frontoffice 300, transactions 600, backoffice 120 per menit), dan login. Sisa kuota ada di header `X-RateLimit-Ip-Remaining` dan `X-RateLimit-Cluster-Remaining`. Semua angka bisa diubah di dashboard → Kebijakan tanpa restart. Di belakang proxy, pastikan `RAPIG_TRUST_PROXY=1` agar yang dihitung IP klien, bukan IP proxy.
+**Rate limit** diterapkan tiga lapis: per IP (bawaan 600/menit), per identitas per klaster (karyawan 300, transactions 600 per menit), dan login. Sisa kuota ada di header `X-RateLimit-Ip-Remaining` dan `X-RateLimit-Cluster-Remaining`. Semua angka bisa diubah di dashboard → Kebijakan tanpa restart. Di belakang proxy, pastikan `RAPIG_TRUST_PROXY=1` agar yang dihitung IP klien, bukan IP proxy.
 
 **Kompresi.** Kirim `Accept-Encoding: gzip`; respons ≥ 1 KB dikompres. Gunakan koneksi keep-alive.
 
 ## Menu Karyawan
 
-Dashboard → menu **Karyawan** menampilkan karyawan semua divisi dalam satu daftar, baik cabang toko (frontoffice) maupun kantor pusat (backoffice), lengkap dengan filter, rekap, dan formulir tambah. Datanya satu tabel, `karyawan`. Endpoint `/api/frontoffice` dan `/api/backoffice` tetap terpisah dan tidak berubah, karena hak aksesnya berbeda: API key cabang tidak boleh membuka data kantor pusat.
+Dashboard → menu **Karyawan** berisi karyawan semua divisi dalam satu daftar, lengkap dengan filter, rekap, dan formulir tambah. Datanya satu tabel (`karyawan`) dengan satu API (`/api/karyawan`); tidak ada lagi pemisahan frontoffice dan backoffice.
 
-- *Divisi* karyawan cabang diambil dari kolom `sub_divisi`; bila kosong tampil sebagai "–" dan masuk kelompok "Tidak diisi" di rekap.
-- *Kota / asal kota* berisi kota cabang untuk karyawan cabang, dan asal kota/kabupaten untuk karyawan pusat.
-- Status aktif/nonaktif hanya tercatat untuk karyawan cabang.
+Siapa melihat apa:
+
+| Pemanggil | Karyawan yang terlihat |
+|---|---|
+| Dashboard dan JWT (role `admin` atau `karyawan`) | semua; `data_sensitif` hanya untuk admin |
+| API key terikat cabang | cabangnya sendiri |
+| API key tanpa cabang | semua yang punya `cabang_toko`; karyawan tanpa cabang (kantor pusat) tidak terlihat |
+
+**Kebijakan** klaster `karyawan` mengikuti aturan frontoffice lama, termasuk jam operasional 08.00–21.00. Whitelist IP backoffice lama menjadi *IP whitelist khusus pengguna JWT*, jadi data kantor pusat tetap hanya bisa dibuka lewat API dari jaringan kantor. `policies.json` lama diubah otomatis saat dibaca. Jam operasional dan whitelist ini tidak berlaku untuk dashboard.
 
 ## Import & export database
 
@@ -373,7 +394,7 @@ Dashboard → menu **Data**. Terima CSV/TSV, Excel `.xlsx`, JSON (array baris at
 
 Berkas besar butuh waktu dan memori: pada pengujian lokal, 100 ribu baris nasabah + transaksi memakan ±14 detik **per langkah** (pratinjau, lalu impor). Selama itu data lain tetap bisa dibaca, tetapi penulisan nasabah dan transaksi ditolak dengan `503 DB_BUSY` setelah menunggu 5 detik, jadi impor berkas besar di luar jam operasional. Bila dashboard menyerah setelah 5 menit, impor tetap berjalan di belakang; cek datanya dulu sebelum mengulang (mengulang aman, data yang sudah ada dilewati).
 
-- Tiap baris diarahkan ke klaster dari kolomnya: karyawan dengan cabang/kecamatan ke frontoffice, karyawan dengan divisi atau tanpa cabang (pakai asal kota) ke backoffice, aktivitas/nomor telepon ke transaksi. Nilai jabatan dan divisi tidak dibatasi daftar tetap. Jabatan yang sudah ada di database menentukan klasternya (mis. jabatan yang sudah terdaftar di backoffice tetap ke backoffice walau barisnya punya kecamatan) dan ejaannya mengikuti yang tersimpan (`KASIR` ikut `Kasir`); jabatan yang belum dikenal dipilah dari kolomnya lalu otomatis menjadi jenis baru, yang ditampilkan di hasil impor (`newTypes`); kolom `klaster` dapat dipakai untuk menentukan tujuan secara eksplisit. Daftar kolom yang dikenali ada di halaman Upload Data.
+- Tiap baris dipilah dari kolomnya: ada divisi atau jabatan → karyawan; ada aktivitas atau nomor telepon → transaksi. Kolom `klaster` (`karyawan` / `transaksi`) menentukan tujuan secara eksplisit; nilai lama `frontoffice` dan `backoffice` tetap diterima sebagai karyawan. Divisi dan jabatan tidak dibatasi daftar tetap: ejaannya mengikuti yang tersimpan (`KASIR` ikut `Kasir`), dan yang belum dikenal menjadi jenis baru yang ditampilkan di hasil impor (`newTypes`). Unit kantor pusat di kolom `cabang` (mis. `Finance`, `HRGA`; daftarnya di `clusters/import/classify.js`) disimpan sebagai divisi, bukan cabang. Daftar kolom yang dikenali ada di menu Data.
 - **Pratinjau** menjalankan impor lalu membatalkannya (rollback), jadi tidak ada yang tersimpan sampai tombol impor ditekan.
 - Validasi, enkripsi, dan audit trail sama dengan input manual. NIP, nomor telepon, dan transaksi yang sudah ada dilewati (tidak ditimpa).
 - Transaksi jual/beli wajib punya tanggal dan nomor telepon pada baris yang sama (tidak ada penggabungan antar-tabel).
@@ -386,7 +407,7 @@ Dashboard → menu **Data** → *Tarik dari API*. Isi URL, header autentikasi (b
 - Banyak halaman: tautan `next` (header `Link` atau field `next`) diikuti otomatis, atau isi *Parameter halaman* (mis. `page`). Pagination berbasis kursor/token belum didukung. Maks. 1000 halaman, 100 MB, 150 detik.
 - Keamanan: API di internet wajib `https://`; `http://` hanya untuk jaringan lokal. Alamat `localhost`/link-local ditolak (set `RAPIG_PULL_ALLOW_LOCAL=1` bila aplikasinya satu server). Redirect tidak diikuti dan halaman berikutnya harus di server yang sama. Token tidak disimpan maupun dicatat di log.
 
-**Export:** nasabah, transaksi, frontoffice, backoffice (CSV atau JSON), atau semua sekaligus (JSON). Dengan *Sertakan data sensitif*, berkas bisa diimpor kembali (backup / pindah database); tanpa itu nomor telepon disamarkan. Setiap export tercatat di log. Berkas hasil export **tidak terenkripsi**. Untuk impor ulang tetap berlaku batas 100 MB / 2.000.000 baris per berkas. Akun pengguna, API key, dan audit trail tidak ikut diexport.
+**Export:** nasabah, transaksi, karyawan (CSV atau JSON), atau semua sekaligus (JSON). Dengan *Sertakan data sensitif*, berkas bisa diimpor kembali (backup / pindah database); tanpa itu nomor telepon disamarkan. Setiap export tercatat di log. Berkas hasil export **tidak terenkripsi**. Untuk impor ulang tetap berlaku batas 100 MB / 2.000.000 baris per berkas. Akun pengguna, API key, dan audit trail tidak ikut diexport.
 
 ## API Nasabah
 
@@ -411,7 +432,7 @@ Contoh klien siap pakai: [`scripts/nasabah-client.js`](scripts/nasabah-client.js
 
 ### Menghapus data
 
-Dashboard → menu **Data** → kartu **Hapus data**. Pilihan: nasabah (beserta seluruh transaksinya), karyawan frontoffice, karyawan backoffice, atau semuanya.
+Dashboard → menu **Data** → kartu **Hapus data**. Pilihan: nasabah (beserta seluruh transaksinya), karyawan, atau semuanya.
 
 Pengamannya berlapis:
 
@@ -532,7 +553,7 @@ ringkasan = rapig("GET", "/api/nasabah/cluster?group_by=kecamatan")   # jumlah p
 
 **Retry yang benar.** Setiap percobaan ulang harus mengambil **nonce dan timestamp baru** dan menandatangani ulang (klien Python di repo melakukannya). Hormati header `Retry-After` pada `429`. Jangan mengulang `401`, `403`, `404`, `409`, `422`: hasilnya sama.
 
-**Memakai JWT dari sistem pusat.** Untuk klaster `backoffice` dan fitur admin, login ke `/auth/token` dengan akun khusus integrasi (buat di *Akses* → *Tambah pengguna*, role `backoffice` bila hanya perlu klaster itu), simpan token di memori, dan perbarui sebelum 1 jam habis.
+**Memakai JWT dari sistem pusat.** Untuk karyawan tanpa cabang dan fitur admin, login ke `/auth/token` dengan akun khusus integrasi (buat di *Akses* → *Tambah pengguna*, role `karyawan` bila hanya perlu data karyawan), simpan token di memori, dan perbarui sebelum 1 jam habis.
 
 ### Pemecahan masalah
 
@@ -541,7 +562,7 @@ ringkasan = rapig("GET", "/api/nasabah/cluster?group_by=kecamatan")   # jumlah p
 | `401 BAD_SIGNATURE` | Kanonik tidak sama persis: body yang dikirim berbeda dari yang ditandatangani, query string berbeda urutan, `\n` di akhir kanonik, atau secret salah salin (jangan didekode dari hex) |
 | `401 STALE_REQUEST` | Jam server aplikasi melenceng > 5 menit, atau `X-Timestamp` dalam detik (harus **milidetik**) |
 | `409 REPLAY_DETECTED` | Nonce dipakai ulang; buat nonce baru di setiap request dan setiap retry |
-| `403 AUTH_METHOD_NOT_ALLOWED` | Memanggil `backoffice` dengan API key; gunakan JWT |
+| `403 AUTH_METHOD_NOT_ALLOWED` | Klaster itu tidak menerima jenis kredensial yang dipakai (Kebijakan → metode autentikasi) |
 | `403 SCOPE_FORBIDDEN` | Key tidak punya scope untuk klaster itu; buat key baru dengan scope yang benar |
 | `403 IP_NOT_ALLOWED` / `OUTSIDE_OPERATING_HOURS` | Whitelist IP atau jam operasional di Kebijakan |
 | `429` padahal aplikasi sepi | Di belakang proxy tanpa `RAPIG_TRUST_PROXY=1`, semua klien terhitung satu IP |
@@ -557,7 +578,7 @@ ringkasan = rapig("GET", "/api/nasabah/cluster?group_by=kecamatan")   # jumlah p
 
 ## Keamanan data
 
-- **No. telepon nasabah** dan **data_sensitif backoffice** dienkripsi dengan AES-256-GCM. Setiap kolom punya kunci turunan HKDF sendiri. Pencarian no. telepon memakai blind index HMAC.
+- **No. telepon nasabah** dan **data_sensitif karyawan** dienkripsi dengan AES-256-GCM. Setiap kolom punya kunci turunan HKDF sendiri. Pencarian no. telepon memakai blind index HMAC.
 - **`gold_transactions` dan `audit_trail`** bersifat append-only (ditegakkan trigger database). Audit trail dirantai dengan SHA-256 dan bisa diverifikasi dari dashboard.
 - **API key** disimpan sebagai hash SHA-256 dan dicocokkan dengan `timingSafeEqual`. Secret HMAC disimpan terenkripsi.
 - **Kebijakan** (`config/policies.json`) bisa diubah dari dashboard dan langsung diterapkan lewat IPC + `fs.watch`, tanpa restart. Perubahan bandwidth juga berlaku untuk unduhan yang sedang berjalan.

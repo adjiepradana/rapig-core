@@ -1,4 +1,4 @@
-// Branch API keys and admin/backoffice users.
+// Branch API keys and dashboard/JWT users.
 import { randomBytes, createHash } from 'node:crypto';
 import { all, get, run } from '../clusters/dbManager.js';
 import { encrypt, PURPOSE } from '../clusters/cryptoVault.js';
@@ -6,12 +6,12 @@ import { hashPassword } from './passwords.js';
 import { CLUSTERS } from './policies.js';
 
 const ROLE_SCOPES = {
-  admin: ['frontoffice', 'backoffice', 'transactions'],
-  backoffice: ['backoffice'],
+  admin: ['karyawan', 'transactions'],
+  karyawan: ['karyawan'],
 };
 
 /** Creates a branch API key. The plaintext key and HMAC secret are returned ONCE. */
-export async function createApiKey({ label, cabangToko = null, scopes = ['frontoffice', 'transactions'] }) {
+export async function createApiKey({ label, cabangToko = null, scopes = ['karyawan', 'transactions'] }) {
   if (typeof label !== 'string' || !label.trim() || label.length > 120) throw new Error('label required (max 120 chars)');
   if (!Array.isArray(scopes) || !scopes.length || !scopes.every((s) => CLUSTERS.includes(s))) {
     throw new Error(`scopes must be a non-empty subset of ${CLUSTERS.join(', ')}`);

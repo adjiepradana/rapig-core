@@ -52,7 +52,7 @@
           <h1>Ringkasan Live</h1>
           <span class="muted">Telemetri Gateway via SSE · <span id="sse-state" class="pill">menghubungkan…</span> · kebijakan <span id="policy-version" class="pill">v?</span></span>
         </header>
-        <div id="kpi-clusters" class="grid-3"></div>
+        <div id="kpi-clusters" class="grid-2"></div>
         <div class="grid-3 charts">
           <figure class="card chart-card" id="chart-rps"></figure>
           <figure class="card chart-card" id="chart-latency"></figure>
@@ -83,7 +83,7 @@
               <label class="check"><input name="global.trustProxy" type="checkbox"> Percayai X-Forwarded-For</label>
             </div>
           </div>
-          <div id="policy-clusters" class="grid-3"></div>
+          <div id="policy-clusters" class="grid-2"></div>
           <div class="actions">
             <button class="btn primary" type="submit">Simpan &amp; terapkan</button>
             <button class="btn" type="button" id="policy-reload">Muat ulang</button>
@@ -94,18 +94,17 @@
 
       <!-- Karyawan -->
       <section data-panel="karyawan" hidden>
-        <header class="page-head"><h1>Karyawan</h1><span class="muted">semua divisi · cabang toko (frontoffice) dan kantor pusat (backoffice)</span></header>
+        <header class="page-head"><h1>Karyawan</h1><span class="muted">semua divisi dalam satu data</span></header>
         <form class="card filters" id="kr-filters">
           <input name="q" placeholder="Cari nama / NIP">
-          <select name="klaster" aria-label="Penempatan"><option value="">Semua penempatan</option><option value="frontoffice">Cabang toko</option><option value="backoffice">Kantor pusat</option></select>
-          <input name="divisi" placeholder="Divisi" list="dl-kr-divisi">
-          <input name="jabatan" placeholder="Jabatan" list="dl-kr-jabatan">
+          <input name="divisi" placeholder="Divisi" list="dl-divisi">
+          <input name="jabatan" placeholder="Jabatan" list="dl-jabatan">
           <input name="cabang_toko" placeholder="Cabang toko" list="dl-cabang">
           <input name="perusahaan" placeholder="Perusahaan">
           <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
-          <input name="kota" placeholder="Kota / asal kota">
+          <input name="kota" placeholder="Kota">
           <input name="kecamatan" placeholder="Kecamatan">
-          <select name="status_aktif" aria-label="Status" title="Status hanya tercatat untuk karyawan cabang toko"><option value="">Semua status</option><option value="1">Aktif (cabang toko)</option><option value="0">Nonaktif (cabang toko)</option></select>
+          <select name="status_aktif" aria-label="Status"><option value="">Semua status</option><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
           <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan data sensitif (didekripsi)</label>
           <button class="btn primary">Terapkan</button>
         </form>
@@ -113,7 +112,7 @@
           <div class="card"><div class="table-wrap"><table id="kr-table"></table></div><div class="pager" id="kr-pager"></div></div>
           <div class="card">
             <div class="row-between"><h3>Rekap</h3>
-              <select id="kr-group" aria-label="Kelompokkan rekap"><option value="divisi">per divisi</option><option value="jabatan">per jabatan</option><option value="kategori_jabatan">per kategori jabatan</option><option value="klaster">per penempatan</option><option value="cabang_toko">per cabang</option><option value="perusahaan">per perusahaan</option><option value="provinsi">per provinsi</option><option value="kota">per kota / asal kota</option><option value="kecamatan">per kecamatan</option></select>
+              <select id="kr-group" aria-label="Kelompokkan rekap"><option value="divisi">per divisi</option><option value="jabatan">per jabatan</option><option value="kategori_jabatan">per kategori jabatan</option><option value="cabang_toko">per cabang</option><option value="perusahaan">per perusahaan</option><option value="provinsi">per provinsi</option><option value="kota">per kota</option><option value="kecamatan">per kecamatan</option></select>
             </div>
             <div id="kr-stats" class="bars"></div>
           </div>
@@ -121,25 +120,18 @@
         <details class="card">
           <summary>Tambah karyawan</summary>
           <form id="kr-create" class="form-grid">
-            <label>Penempatan <select name="klaster"><option value="frontoffice">Cabang toko</option><option value="backoffice">Kantor pusat</option></select></label>
             <label>NIP <input name="nip" required></label>
             <label>Nama lengkap <input name="nama_lengkap" required></label>
-            <fieldset class="form-part" data-klaster="frontoffice">
-              <label>Jabatan <input name="jenis_pekerjaan" required list="dl-jabatan"></label>
-              <label>Divisi (opsional) <input name="sub_divisi" list="dl-kr-divisi"></label>
-              <label>Cabang toko <input name="cabang_toko" required list="dl-cabang"></label>
-              <label>Provinsi <input name="provinsi" required list="dl-provinsi"></label>
-              <label>Kota <input name="kota" required></label>
-              <label>Kecamatan <input name="kecamatan" required></label>
-            </fieldset>
-            <fieldset class="form-part" data-klaster="backoffice" hidden disabled>
-              <label>Divisi <input name="divisi" required list="dl-divisi"></label>
-              <label>Jabatan (opsional) <input name="jabatan" list="dl-kr-jabatan"></label>
-              <label>Asal kota / kabupaten <input name="asal_kota_kabupaten" required></label>
-              <label>NIK (sensitif) <input name="nik"></label>
-              <label>Alamat (sensitif) <input name="alamat"></label>
-              <label>No. rekening (sensitif) <input name="no_rekening"></label>
-            </fieldset>
+            <label>Divisi <input name="divisi" required list="dl-divisi"></label>
+            <label>Jabatan <input name="jabatan" list="dl-jabatan"></label>
+            <label>Cabang toko (kosongkan bila bukan di cabang) <input name="cabang_toko" list="dl-cabang"></label>
+            <label>Perusahaan <input name="perusahaan"></label>
+            <label>Provinsi <input name="provinsi" list="dl-provinsi"></label>
+            <label>Kota / kabupaten <input name="kota"></label>
+            <label>Kecamatan <input name="kecamatan"></label>
+            <label>NIK (sensitif) <input name="nik"></label>
+            <label>Alamat (sensitif) <input name="alamat"></label>
+            <label>No. rekening (sensitif) <input name="no_rekening"></label>
             <div class="actions"><button class="btn primary">Simpan</button></div>
           </form>
         </details>
@@ -220,11 +212,11 @@
 
       <!-- Import -->
       <section data-panel="import" hidden>
-        <header class="page-head"><h1>Import &amp; Export</h1><span class="muted">import: file atau API aplikasi lain · maks. 100 MB / 2.000.000 baris · otomatis dikelompokkan ke klaster</span></header>
+        <header class="page-head"><h1>Import &amp; Export</h1><span class="muted">import: file atau API aplikasi lain · maks. 100 MB / 2.000.000 baris · karyawan dan nasabah dipilah otomatis</span></header>
         <div class="card">
           <h3>Export database</h3>
           <form id="export-form" class="filters">
-            <select name="dataset"><option value="nasabah">Nasabah</option><option value="transaksi">Transaksi</option><option value="frontoffice">Frontoffice</option><option value="backoffice">Backoffice</option><option value="semua">Semua data (JSON)</option></select>
+            <select name="dataset"><option value="nasabah">Nasabah</option><option value="transaksi">Transaksi</option><option value="karyawan">Karyawan</option><option value="semua">Semua data (JSON)</option></select>
             <select name="format"><option value="csv">CSV (Excel)</option><option value="json">JSON</option></select>
             <label class="check"><input type="checkbox" name="sensitive" value="1"> Sertakan data sensitif</label>
             <button class="btn primary">Unduh</button>
@@ -236,8 +228,7 @@
           <form id="clear-form" class="filters">
             <select name="dataset">
               <option value="nasabah">Nasabah beserta seluruh transaksinya</option>
-              <option value="frontoffice">Karyawan frontoffice</option>
-              <option value="backoffice">Karyawan backoffice</option>
+              <option value="karyawan">Karyawan semua divisi</option>
               <option value="semua">Semua data di atas</option>
             </select>
             <label class="check"><input type="checkbox" name="backup" checked> Simpan cadangan dulu</label>
@@ -276,31 +267,30 @@
         <div id="import-result" hidden>
           <p id="import-summary"></p>
           <p id="import-columns" class="muted"></p>
-          <div id="import-clusters" class="grid-3"></div>
+          <div id="import-clusters" class="grid-2"></div>
           <div class="card" id="import-errors-card"><h3>Baris bermasalah (maks. 100, tidak diimpor)</h3><div class="table-wrap"><table id="import-errors"></table></div></div>
           <div class="actions"><button class="btn primary" id="import-commit" type="button">Impor sekarang</button></div>
         </div>
         <details class="card">
           <summary>Kolom yang dikenali</summary>
-          <p><strong>Frontoffice</strong> (karyawan cabang; jabatan bebas, disimpan sesuai data): <code>nip, nama, jabatan (posisi_jabatan), cabang, perusahaan, sub_divisi, kategori_jabatan, provinsi, kota, kecamatan, status</code></p>
-          <p><strong>Backoffice</strong> (kantor pusat / non-cabang; divisi bebas, disimpan sesuai data): <code>nip, nama, divisi, asal_kota, perusahaan, jabatan</code>; sensitif (dienkripsi): <code>nik, alamat, no_rekening, npwp, gaji, no_telepon</code></p>
+          <p><strong>Karyawan</strong> (divisi dan jabatan bebas, disimpan sesuai data; salah satunya wajib): <code>nip, nama, divisi (sub_divisi), jabatan (posisi_jabatan), kategori_jabatan, cabang, perusahaan, provinsi, kota (asal_kota), kecamatan, status</code>; sensitif (dienkripsi): <code>nik, alamat, no_rekening, npwp, gaji, no_telepon</code></p>
           <p><strong>Transaksi</strong>: <code>nama, no_telepon, provinsi, kota, kecamatan, jenis_transaksi, gramasi, nominal, tanggal</code> (jual/beli wajib bertanggal)</p>
           <p><strong>Migrasi nasabah</strong>: <code>nama, no_telepon, kota, kecamatan</code>, opsional <code>provinsi, status_transaksi, pernah_jual, pernah_beli</code> (ya / tidak)</p>
           <p><strong>Kolom bebas nasabah</strong>: kolom lain pada baris transaksi/nasabah ikut disimpan (terenkripsi) dan tampil di menu Nasabah. Kolom pribadi (NIK, alamat, email, rekening, dan sejenisnya) hanya keluar di export dengan data sensitif.</p>
-          <p class="muted">Kolom <code>klaster</code> (frontoffice / backoffice / transaksi) boleh ditambahkan untuk menentukan tujuan secara eksplisit. NIP, nomor telepon, atau transaksi yang sudah ada akan dilewati.</p>
+          <p class="muted">Kolom <code>klaster</code> (karyawan / transaksi) boleh ditambahkan untuk menentukan tujuan secara eksplisit. NIP, nomor telepon, atau transaksi yang sudah ada akan dilewati.</p>
         </details>
       </section>
 
       <!-- Wilayah -->
       <section data-panel="wilayah" hidden>
         <header class="page-head"><h1>Analitik Wilayah</h1><span class="muted">Agregasi read-only dari <code>/internal/analytics/summary</code> · diperbarui tiap 5 detik</span></header>
-        <div class="card"><h3>Rekap per provinsi (karyawan frontoffice &amp; nasabah)</h3><div class="table-wrap"><table id="wilayah-table"></table></div></div>
+        <div class="card"><h3>Rekap per provinsi (karyawan &amp; nasabah)</h3><div class="table-wrap"><table id="wilayah-table"></table></div></div>
         <div class="grid-3">
           <div class="card"><h3>Nominal transaksi per provinsi (Rp)</h3><div id="bar-nominal" class="bars"></div></div>
-          <div class="card"><h3>Karyawan frontoffice per jabatan</h3><div id="bar-jenis" class="bars"></div></div>
-          <div class="card"><h3>Karyawan backoffice per divisi</h3><div id="bar-divisi" class="bars"></div></div>
+          <div class="card"><h3>Karyawan per jabatan</h3><div id="bar-jabatan" class="bars"></div></div>
+          <div class="card"><h3>Karyawan per divisi</h3><div id="bar-divisi" class="bars"></div></div>
           <div class="card"><h3>Karyawan per cabang toko</h3><div id="bar-cabang" class="bars"></div></div>
-          <div class="card"><h3>Backoffice per asal kota/kabupaten</h3><div id="bar-asal" class="bars"></div></div>
+          <div class="card"><h3>Karyawan per kota/kabupaten</h3><div id="bar-kota" class="bars"></div></div>
           <div class="card"><h3>Aktivitas nasabah (jumlah)</h3><div id="bar-aktivitas" class="bars"></div></div>
         </div>
       </section>
@@ -314,9 +304,8 @@
             <label>Label <input name="label" required placeholder="Aplikasi kasir cabang …"></label>
             <label>Cabang toko (binding) <input name="cabang_toko" list="dl-cabang" placeholder="kosongkan = semua cabang"></label>
             <fieldset class="check-group"><legend>Cakupan klaster</legend>
-              <label class="check"><input type="checkbox" name="scopes" value="frontoffice" checked> frontoffice</label>
+              <label class="check"><input type="checkbox" name="scopes" value="karyawan" checked> karyawan</label>
               <label class="check"><input type="checkbox" name="scopes" value="transactions" checked> transactions</label>
-              <label class="check"><input type="checkbox" name="scopes" value="backoffice"> backoffice</label>
             </fieldset>
             <div class="actions"><button class="btn primary">Buat kunci</button></div>
           </form>
@@ -339,7 +328,7 @@
             <form id="user-create" class="form-grid">
               <label>Username <input name="username" required></label>
               <label>Password (min. 10) <input name="password" type="password" minlength="10" required></label>
-              <label>Peran <select name="role"><option value="backoffice">backoffice (klaster backoffice)</option><option value="admin">admin (semua klaster + dashboard)</option></select></label>
+              <label>Peran <select name="role"><option value="karyawan">karyawan (data karyawan saja)</option><option value="admin">admin (semua klaster + dashboard)</option></select></label>
               <div class="actions"><button class="btn primary">Tambah</button></div>
             </form>
           </div>
@@ -359,7 +348,7 @@
           <div class="row-between"><h3>Audit log</h3>
             <form id="audit-filters" class="filters-inline">
               <select name="category"><option value="">Semua kategori</option><option value="gateway">gateway</option><option value="admin">admin</option><option value="auth">auth</option></select>
-              <select name="cluster"><option value="">Semua klaster</option><option>frontoffice</option><option>backoffice</option><option>transactions</option></select>
+              <select name="cluster"><option value="">Semua klaster</option><option>karyawan</option><option>transactions</option></select>
               <label class="check"><input type="checkbox" name="errors" value="1"> status ≥ 400</label>
               <button class="btn">Muat</button>
             </form>
@@ -374,8 +363,6 @@
   <datalist id="dl-provinsi"></datalist>
   <datalist id="dl-jabatan"></datalist>
   <datalist id="dl-divisi"></datalist>
-  <datalist id="dl-kr-divisi"></datalist>
-  <datalist id="dl-kr-jabatan"></datalist>
   <div id="tooltip" class="tooltip" hidden></div>
 </body>
 </html>

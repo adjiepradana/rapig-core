@@ -16,13 +16,12 @@ import { DATA_DIR } from '../shared/secrets.js';
 import { HttpError } from './handlers/common.js';
 import { appendAudit } from './handlers/transactionRepo.js';
 
-export const CLEAR_DATASETS = ['frontoffice', 'backoffice', 'nasabah', 'semua'];
+export const CLEAR_DATASETS = ['karyawan', 'nasabah', 'semua'];
 
-// tables: deleted in this order; backup: { table: rows to keep a copy of }
+// Tables of each dataset, deleted in this order.
 const PARTS = {
-  frontoffice: { tables: ['frontoffice_employees'], backup: { karyawan: "klaster = 'frontoffice'" } },
-  backoffice: { tables: ['backoffice_employees'], backup: { karyawan: "klaster = 'backoffice'" } },
-  nasabah: { tables: ['gold_transactions', 'transaction_users'], backup: { transaction_users: 'TRUE', gold_transactions: 'TRUE' } },
+  karyawan: ['karyawan'],
+  nasabah: ['gold_transactions', 'transaction_users'],
 };
 
 const partsFor = (dataset) => {
@@ -32,16 +31,14 @@ const partsFor = (dataset) => {
 
 async function countsFor(parts) {
   const out = {};
-  for (const [, { tables }] of parts) for (const t of tables) out[t] = (await get(`SELECT COUNT(*) AS n FROM ${t}`)).n;
+  for (const [, tables] of parts) for (const t of tables) out[t] = (await get(`SELECT COUNT(*) AS n FROM ${t}`)).n;
   return out;
 }
 
 async function backupRows(parts) {
   const dir = join(DATA_DIR, 'cadangan', new Date().toISOString().replace(/[:.]/g, '-'));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const rows = {};
-  for (const [, { backup }] of parts) for (const [t, where] of Object.entries(backup)) rows[t] = rows[t] ? `(${rows[t]} OR ${where})` : where;
-  await writeBackup(join(dir, 'rapig.db'), rows);
+  await writeBackup(join(dir, 'rapig.db'), parts.flatMap(([, tables]) => tables));
   return dir;
 }
 
@@ -54,7 +51,7 @@ export async function clearData(dataset, { dryRun = false, backup = true, actor,
     await run('LOCK TABLE karyawan IN SHARE ROW EXCLUSIVE MODE');
     const deleted = await countsFor(parts);
     const dir = backup ? await backupRows(parts) : null;
-    for (const [name, { tables }] of parts) {
+    for (const [name, tables] of parts) {
       if (name === 'nasabah') await run('ALTER TABLE gold_transactions DISABLE TRIGGER trg_gt_append_only');
       for (const t of tables) await run(`DELETE FROM ${t}`);
       if (name !== 'nasabah') continue;

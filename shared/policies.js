@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { POLICIES_PATH } from './secrets.js';
 
-export const CLUSTERS = ['frontoffice', 'backoffice', 'transactions'];
+export const CLUSTERS = ['karyawan', 'transactions'];
 const AUTH_METHODS = ['apikey', 'jwt'];
 const HHMM = /^([01]\d|2[0-4]):([0-5]\d)$/;
 
@@ -51,6 +51,8 @@ export function validatePolicies(input) {
       if (!HHMM.test(oh.start ?? '') || !HHMM.test(oh.end ?? '')) errors.push(`${pre}.operatingHours start/end must be HH:MM`);
     }
     if (!Array.isArray(c.ipWhitelist) || !c.ipWhitelist.every(validateCidr)) errors.push(`${pre}.ipWhitelist must be an array of IPs/CIDRs`);
+    c.ipWhitelistJwt ??= []; // extra limit for signed-in users, e.g. the office network; API keys are not affected
+    if (!Array.isArray(c.ipWhitelistJwt) || !c.ipWhitelistJwt.every(validateCidr)) errors.push(`${pre}.ipWhitelistJwt must be an array of IPs/CIDRs`);
     if (!Array.isArray(c.auth) || c.auth.length === 0 || !c.auth.every((a) => AUTH_METHODS.includes(a))) {
       errors.push(`${pre}.auth must be a non-empty subset of ${AUTH_METHODS.join(',')}`);
     }
@@ -61,9 +63,27 @@ export function validatePolicies(input) {
   return { ok: errors.length === 0, errors, value: p };
 }
 
+/**
+ * Files written before frontoffice and backoffice became "karyawan". Branch apps keep the frontoffice rules;
+ * the IP whitelist that protected head office data now applies to signed-in users, who are the ones that can read it.
+ */
+export function upgradePolicies(p) {
+  const { frontoffice: fo, backoffice: bo, ...rest } = p?.clusters ?? {};
+  if (!fo || !bo || rest.karyawan) return p;
+  const karyawan = {
+    ...fo,
+    timeoutMs: Math.max(fo.timeoutMs, bo.timeoutMs),
+    maxUploadBytes: Math.max(fo.maxUploadBytes, bo.maxUploadBytes),
+    ipWhitelistJwt: bo.ipWhitelist,
+    auth: [...new Set([...fo.auth, ...bo.auth])],
+    requireNonce: fo.requireNonce || bo.requireNonce,
+  };
+  return { ...p, clusters: { karyawan, ...rest } };
+}
+
 export function loadPolicies(path = POLICIES_PATH) {
   const raw = JSON.parse(readFileSync(path, 'utf8'));
-  const { ok, errors, value } = validatePolicies(raw);
+  const { ok, errors, value } = validatePolicies(upgradePolicies(raw));
   if (!ok) throw new Error(`Invalid policies.json: ${errors.join('; ')}`);
   return value;
 }
