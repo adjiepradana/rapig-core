@@ -141,6 +141,7 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color:
 label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); font-size: 13px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; align-items: end; }
 .form-grid .actions, .form-grid .full { grid-column: 1 / -1; }
+.form-part { display: contents; }
 .filters, .filters-inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .filters input, .filters select { flex: 1 1 140px; }
 .filters-inline input, .filters-inline select { flex: 0 1 160px; }

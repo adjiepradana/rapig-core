@@ -1,10 +1,10 @@
-// Cluster 2 — Karyawan Backoffice (kantor pusat). backoffice.db
+// Cluster 2 — Karyawan Backoffice (kantor pusat): table karyawan through the view backoffice_employees.
 // data_sensitif (NIK, alamat, rekening, ...) is stored AES-256-GCM encrypted and only
 // decrypted for admin actors that explicitly ask for it (?include_sensitive=1).
-import { getDb } from '../dbManager.js';
+import { all, get, run, bulkInsert, isUniqueViolation } from '../dbManager.js';
 import { encryptJson, decryptJson, PURPOSE } from '../cryptoVault.js';
 import {
-  HttpError, validate, pagination, buildWhere, parseId, isUniqueViolation, notFound, forbidden, nowIso,
+  HttpError, validate, pagination, buildWhere, parseId, notFound, forbidden, nowIso,
 } from './common.js';
 
 const FILTERS = ['divisi', 'asal_kota_kabupaten', 'perusahaan', 'jabatan'];
@@ -20,10 +20,14 @@ const SPEC = {
   data_sensitif: { type: 'object', maxBytes: 4096 },
 };
 
-const db = () => getDb('backoffice');
-const getRow = (id) => db().prepare('SELECT * FROM backoffice_employees WHERE id = ?').get(id);
+const COLUMNS = 'id, nip, nama_lengkap, divisi, asal_kota_kabupaten, perusahaan, jabatan, data_sensitif_enc, created_at, updated_at';
+const INSERT_TYPES = Object.fromEntries(
+  ['nip', 'nama_lengkap', 'divisi', 'asal_kota_kabupaten', 'perusahaan', 'jabatan', 'data_sensitif_enc'].map((k) => [k, 'text']),
+);
 
-function present(row, reveal) {
+const getRow = (id) => get(`SELECT ${COLUMNS} FROM backoffice_employees WHERE id = ?`, [id]);
+
+export function present(row, reveal) {
   if (!row) return row;
   const { data_sensitif_enc, ...rest } = row;
   rest.has_data_sensitif = Boolean(data_sensitif_enc);
@@ -40,24 +44,25 @@ function wantsReveal(query, actor) {
   return true;
 }
 
-function list(query, actor) {
+async function list(query, actor) {
   const reveal = wantsReveal(query, actor);
   const { where, params } = buildWhere(query, FILTERS, { like: ['nama_lengkap', 'nip'] });
   const { limit, offset } = pagination(query);
-  const total = db().prepare(`SELECT COUNT(*) AS n FROM backoffice_employees ${where}`).get(params).n;
-  const rows = db().prepare(
-    `SELECT * FROM backoffice_employees ${where} ORDER BY divisi, nama_lengkap LIMIT :limit OFFSET :offset`,
-  ).all({ ...params, limit, offset });
+  const total = (await get(`SELECT COUNT(*) AS n FROM backoffice_employees ${where}`, params)).n;
+  const rows = await all(
+    `SELECT ${COLUMNS} FROM backoffice_employees ${where} ORDER BY divisi, nama_lengkap, id LIMIT :limit OFFSET :offset`,
+    { ...params, limit, offset },
+  );
   return { data: rows.map((r) => present(r, reveal)), total, limit, offset };
 }
 
-function stats(query) {
+async function stats(query) {
   const groupBy = query.get('group_by') || 'divisi';
   if (groupBy === 'matrix') {
     return {
       group_by: 'divisi x asal_kota_kabupaten',
-      data: db().prepare(`SELECT divisi, asal_kota_kabupaten, COUNT(*) AS total FROM backoffice_employees
-                          GROUP BY divisi, asal_kota_kabupaten ORDER BY divisi, total DESC`).all(),
+      data: await all(`SELECT divisi, asal_kota_kabupaten, COUNT(*) AS total FROM backoffice_employees
+                          GROUP BY divisi, asal_kota_kabupaten ORDER BY divisi, total DESC`),
     };
   }
   if (!GROUPABLE.includes(groupBy)) throw new HttpError(400, 'INVALID_GROUP', `group_by must be one of ${GROUPABLE.join(', ')}, matrix`);
@@ -66,44 +71,44 @@ function stats(query) {
     ? `COALESCE(NULLIF(${groupBy}, ''), 'Tidak diisi')` : groupBy;
   return {
     group_by: groupBy,
-    data: db().prepare(`SELECT ${keyExpr} AS key, COUNT(*) AS total FROM backoffice_employees ${where}
-                        GROUP BY ${keyExpr} ORDER BY total DESC, key`).all(params),
+    data: await all(`SELECT ${keyExpr} AS key, COUNT(*) AS total FROM backoffice_employees ${where}
+                        GROUP BY ${keyExpr} ORDER BY total DESC, key`, params),
   };
 }
 
-function create(body) {
+/** Validates and encrypts one new employee. Shared by the API and the bulk import. */
+export function buildEmployee(body) {
   const { data_sensitif, ...v } = validate(body, SPEC);
-  try {
-    const r = db().prepare(`
-      INSERT INTO backoffice_employees (nip, nama_lengkap, divisi, asal_kota_kabupaten, perusahaan, jabatan, data_sensitif_enc)
-      VALUES (:nip, :nama_lengkap, :divisi, :asal_kota_kabupaten, :perusahaan, :jabatan, :enc)`,
-    ).run({
-      perusahaan: null, jabatan: null, ...v,
-      enc: data_sensitif ? encryptJson(data_sensitif, PURPOSE.BACKOFFICE_PII) : null,
-    });
-    return { status: 201, body: { data: present(getRow(r.lastInsertRowid), false) } };
-  } catch (err) {
+  return { ...v, data_sensitif_enc: data_sensitif ? encryptJson(data_sensitif, PURPOSE.BACKOFFICE_PII) : null };
+}
+export const insertEmployees = (rows, suffix) => bulkInsert('backoffice_employees', INSERT_TYPES, rows, suffix);
+
+async function create(body) {
+  const v = buildEmployee(body);
+  try { await insertEmployees([v]); }
+  catch (err) {
     if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_NIP', `NIP ${v.nip} already exists`);
     throw err;
   }
+  return { status: 201, body: { data: present(await get(`SELECT ${COLUMNS} FROM backoffice_employees WHERE nip = ?`, [v.nip]), false) } };
 }
 
-function update(id, body) {
-  if (!getRow(id)) throw notFound('employee');
+async function update(id, body) {
+  if (!await getRow(id)) throw notFound('employee');
   const { data_sensitif, ...v } = validate(body, SPEC, { partial: true });
   if (data_sensitif !== undefined) v.data_sensitif_enc = encryptJson(data_sensitif, PURPOSE.BACKOFFICE_PII);
   if (!Object.keys(v).length) throw new HttpError(422, 'VALIDATION_FAILED', 'no updatable fields supplied');
   const sets = Object.keys(v).map((k) => `${k} = :${k}`).join(', ');
   try {
-    db().prepare(`UPDATE backoffice_employees SET ${sets}, updated_at = :now WHERE id = :id`).run({ ...v, now: nowIso(), id });
+    await run(`UPDATE backoffice_employees SET ${sets}, updated_at = :now WHERE id = :id`, { ...v, now: nowIso(), id });
   } catch (err) {
     if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_NIP', 'NIP already exists');
     throw err;
   }
-  return { data: present(getRow(id), false) };
+  return { data: present(await getRow(id), false) };
 }
 
-export function handle({ method, segments, query, body, actor }) {
+export async function handle({ method, segments, query, body, actor }) {
   const [resource, idStr] = segments;
   if (resource === 'employees') {
     if (!idStr) {
@@ -112,15 +117,14 @@ export function handle({ method, segments, query, body, actor }) {
     } else {
       const id = parseId(idStr);
       if (method === 'GET') {
-        const row = getRow(id);
+        const row = await getRow(id);
         if (!row) throw notFound('employee');
         return { data: present(row, wantsReveal(query, actor)) };
       }
       if (method === 'PATCH' || method === 'PUT') return update(id, body);
       if (method === 'DELETE') {
         if (actor.role !== 'admin') throw forbidden('only admin may delete backoffice employees');
-        const r = db().prepare('DELETE FROM backoffice_employees WHERE id = ?').run(id);
-        if (!r.changes) throw notFound('employee');
+        if (!await run('DELETE FROM backoffice_employees WHERE id = ?', [id])) throw notFound('employee');
         return { deleted: id };
       }
     }
@@ -130,12 +134,11 @@ export function handle({ method, segments, query, body, actor }) {
   throw notFound('route');
 }
 
-export function summary() {
-  const d = db();
+export async function summary() {
   return {
-    total: d.prepare('SELECT COUNT(*) AS n FROM backoffice_employees').get().n,
-    byDivisi: d.prepare('SELECT divisi AS key, COUNT(*) AS total FROM backoffice_employees GROUP BY divisi ORDER BY total DESC').all(),
-    byAsalKota: d.prepare(`SELECT asal_kota_kabupaten AS key, COUNT(*) AS total FROM backoffice_employees
-                           GROUP BY asal_kota_kabupaten ORDER BY total DESC LIMIT 25`).all(),
+    total: (await get('SELECT COUNT(*) AS n FROM backoffice_employees')).n,
+    byDivisi: await all('SELECT divisi AS key, COUNT(*) AS total FROM backoffice_employees GROUP BY divisi ORDER BY total DESC, key'),
+    byAsalKota: await all(`SELECT asal_kota_kabupaten AS key, COUNT(*) AS total FROM backoffice_employees
+                           GROUP BY asal_kota_kabupaten ORDER BY total DESC, key LIMIT 25`),
   };
 }

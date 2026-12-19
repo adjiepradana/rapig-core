@@ -84,7 +84,7 @@ export function buildWhere(query, exactCols, { like = null, extra = [] } = {}) {
   if (like) {
     const q = query.get('q');
     if (q) {
-      clauses.push(`(${like.map((c) => `${c} LIKE :q ESCAPE '\\'`).join(' OR ')})`);
+      clauses.push(`(${like.map((c) => `${c} ILIKE :q ESCAPE '\\'`).join(' OR ')})`);
       params.q = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
     }
   }
@@ -96,7 +96,5 @@ export const parseId = (s) => {
   if (!/^\d{1,15}$/.test(s ?? '')) throw new HttpError(400, 'INVALID_ID', 'id must be a positive integer');
   return Number(s);
 };
-
-export const isUniqueViolation = (err) => /UNIQUE constraint failed/i.test(err?.message ?? '');
 
 export const nowIso = () => new Date().toISOString();

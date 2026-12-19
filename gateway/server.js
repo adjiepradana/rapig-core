@@ -13,7 +13,7 @@ import { pipeline } from 'node:stream';
 import { createGzip, constants as zlib } from 'node:zlib';
 import { loadPolicies, validatePolicies } from '../shared/policies.js';
 import { POLICIES_PATH, getSecrets } from '../shared/secrets.js';
-import { getDb } from '../clusters/dbManager.js';
+import { bulkInsert, closeDb, get, isUnavailable } from '../clusters/dbManager.js';
 import { Telemetry } from './telemetry.js';
 import {
   GatewayError, clientIp, proxyTrusted, secureTransport, ipAllowed, identify, verifySignature, authorizeCluster, consumeNonce, issueToken, touchApiKey,
@@ -80,22 +80,22 @@ watch(dirname(POLICIES_PATH), (_event, filename) => {
 
 let auditBuffer = [];
 function audit(entry) { auditBuffer.push(entry); }
-function flushAudit() {
+const AUDIT_TYPES = {
+  ts: 'text', category: 'text', request_id: 'text', actor: 'text', actor_type: 'text', ip: 'text', cluster: 'text', method: 'text',
+  path: 'text', status: 'int', latency_ms: 'float8', bytes_in: 'bigint', bytes_out: 'bigint', detail: 'text',
+};
+let flushing = null;
+/** One flush at a time; a call during a flush waits for it. */
+function flushAudit() { return flushing ??= writeAudit().finally(() => { flushing = null; }); }
+async function writeAudit() {
   if (!auditBuffer.length) return;
   const rows = auditBuffer;
   auditBuffer = [];
-  const db = getDb('control');
-  const stmt = db.prepare(`INSERT INTO audit_logs (ts, category, request_id, actor, actor_type, ip, cluster, method, path, status,
-                           latency_ms, bytes_in, bytes_out, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   try {
-    db.exec('BEGIN');
-    for (const r of rows) {
-      stmt.run(r.ts, r.category, r.requestId, r.actor ?? null, r.actorType ?? null, r.ip, r.cluster ?? null, r.method,
-        r.path, r.status, r.latencyMs, r.bytesIn ?? 0, r.bytesOut ?? 0, r.detail ?? null);
-    }
-    db.exec('COMMIT');
+    await bulkInsert('audit_logs', AUDIT_TYPES, rows.map((r) => ({
+      ...r, request_id: r.requestId, actor_type: r.actorType, latency_ms: r.latencyMs, bytes_in: r.bytesIn ?? 0, bytes_out: r.bytesOut ?? 0,
+    })));
   } catch (err) {
-    try { db.exec('ROLLBACK'); } catch { /* noop */ }
     console.error('[gateway] audit flush failed:', err.message);
     auditBuffer.unshift(...rows.slice(0, 10_000)); // retry next tick, bounded
   }
@@ -289,7 +289,8 @@ async function handle(req, res) {
     rateLimit(ipLimiter, `ip:${ctx.ip}`, g.rateLimit, res, 'ip');
 
     // 4. credential check + RBAC BEFORE buffering the body, so anonymous clients cannot make us hold large uploads
-    const identity = identify(req);
+    const identity = await identify(req);
+    if (req.destroyed) throw Object.assign(new Error('client aborted'), { code: 'ECONNRESET' }); // gone during the lookup
     ctx.identity = identity;
     authorizeCluster(identity, cluster, policy);
 
@@ -309,7 +310,7 @@ async function handle(req, res) {
     // 6. HMAC over the body, then anti-replay (nonce is only burned by a valid signature)
     verifySignature(identity, req, body);
     delete identity._row;
-    if (identity.type === 'apikey' || policy.requireNonce) consumeNonce(identity.id, req, g.maxClockSkewMs);
+    if (identity.type === 'apikey' || policy.requireNonce) await consumeNonce(identity.id, req, g.maxClockSkewMs);
     if (identity.keyRowId) touchApiKey(identity.keyRowId);
 
     // 7. per identity + cluster limit
@@ -319,7 +320,11 @@ async function handle(req, res) {
     await proxy(req, res, ctx, cluster, subPath, search, body, identity, policy);
   } catch (err) {
     if (err instanceof GatewayError) return sendError(res, ctx, err);
-    if (err?.code === 'ECONNRESET') { ctx.clientAborted = true; return; }
+    if (req.destroyed || res.destroyed) { ctx.clientAborted = true; return; }
+    if (isUnavailable(err)) {
+      console.error('[gateway] database unavailable:', err.message);
+      return sendError(res, ctx, new GatewayError(503, 'DB_BUSY', 'database unavailable, retry'));
+    }
     console.error('[gateway] unhandled error:', err);
     sendError(res, ctx, new GatewayError(500, 'GATEWAY_ERROR', 'internal gateway error'));
   }
@@ -336,7 +341,7 @@ server.requestTimeout = 60_000;
 server.keepAliveTimeout = 15_000;
 server.maxHeadersCount = 100;
 
-getDb('control');
+await get('SELECT versi FROM skema'); // fail fast when main.js has not prepared the database
 telemetry.start();
 server.listen(PORT, HOST, () => {
   console.log(`[gateway] listening on ${tls ? 'https' : 'http'}://${HOST}:${PORT} (policies v${policies.version})`);
@@ -347,9 +352,15 @@ server.listen(PORT, HOST, () => {
 });
 
 function shutdown() {
-  server.close(() => { flushAudit(); process.exit(0); });
+  const finish = async () => {
+    await flushAudit(); // a flush that was already running
+    await flushAudit(); // the rest
+    await closeDb().catch(() => {});
+    process.exit(0);
+  };
+  server.close(finish);
   server.closeIdleConnections?.();
-  setTimeout(() => { flushAudit(); process.exit(0); }, 5000).unref();
+  setTimeout(finish, 5000).unref();
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

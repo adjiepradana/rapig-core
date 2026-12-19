@@ -1,7 +1,7 @@
 // Rows for download, using column names the importer understands, so an export can be re-imported.
 // Without `sensitive`, phone numbers are masked and backoffice private data is left out
 // (such a file is for reporting; it cannot restore the database).
-import { getDb } from '../dbManager.js';
+import { all } from '../dbManager.js';
 import { decrypt, decryptJson, PURPOSE } from '../cryptoVault.js';
 import { HttpError } from '../handlers/common.js';
 import { isPrivateColumn } from './classify.js';
@@ -14,19 +14,19 @@ const extra = (r, sensitive) => (r.data_tambahan_enc
   : {});
 
 const DATASETS = {
-  frontoffice: () => getDb('frontoffice').prepare('SELECT * FROM frontoffice_employees ORDER BY id').all()
+  frontoffice: async () => (await all('SELECT * FROM frontoffice_employees ORDER BY id'))
     .map((r) => ({
       klaster: 'frontoffice', nip: r.nip, nama: r.nama_lengkap, jabatan: r.jenis_pekerjaan, cabang: r.cabang_toko,
       perusahaan: r.perusahaan ?? '', sub_divisi: r.sub_divisi ?? '', kategori_jabatan: r.kategori_jabatan ?? '',
       provinsi: r.provinsi, kota: r.kota, kecamatan: r.kecamatan, status: r.status_aktif ? 'aktif' : 'nonaktif',
     })),
-  backoffice: (sensitive) => getDb('backoffice').prepare('SELECT * FROM backoffice_employees ORDER BY id').all()
+  backoffice: async (sensitive) => (await all('SELECT * FROM backoffice_employees ORDER BY id'))
     .map((r) => ({
       klaster: 'backoffice', nip: r.nip, nama: r.nama_lengkap, divisi: r.divisi, asal_kota: r.asal_kota_kabupaten,
       perusahaan: r.perusahaan ?? '', jabatan: r.jabatan ?? '',
       ...(sensitive && r.data_sensitif_enc ? decryptJson(r.data_sensitif_enc, PURPOSE.BACKOFFICE_PII) : {}),
     })),
-  nasabah: (sensitive) => getDb('transactions').prepare('SELECT * FROM transaction_users ORDER BY id').all()
+  nasabah: async (sensitive) => (await all('SELECT * FROM transaction_users ORDER BY id'))
     .map((r) => ({
       klaster: 'transaksi', nama: r.nama_user, cabang: r.cabang_toko ?? '',
       no_telepon: sensitive ? decrypt(r.no_telepon, PURPOSE.CUSTOMER_PHONE) : r.no_telepon_mask,
@@ -35,11 +35,11 @@ const DATASETS = {
       tanggal_daftar: r.created_at,
       ...extra(r, sensitive),
     })),
-  transaksi: (sensitive) => getDb('transactions').prepare(`
+  transaksi: async (sensitive) => (await all(`
       SELECT u.nama_user, u.cabang_toko, u.no_telepon, u.no_telepon_mask, u.provinsi, u.kota_kabupaten, u.kecamatan,
              t.jenis_aktivitas, t.gramasi, t.nominal, t.waktu_transaksi
       FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id
-      WHERE t.jenis_aktivitas <> 'HANYA_DAFTAR' ORDER BY t.id`).all()
+      WHERE t.jenis_aktivitas <> 'HANYA_DAFTAR' ORDER BY t.id`))
     .map((r) => ({
       klaster: 'transaksi', nama: r.nama_user, cabang: r.cabang_toko ?? '',
       no_telepon: sensitive ? decrypt(r.no_telepon, PURPOSE.CUSTOMER_PHONE) : r.no_telepon_mask,
@@ -49,10 +49,12 @@ const DATASETS = {
 };
 
 /** { name: rows[] } for one dataset, or all of them ("semua"; customers come before their transactions). */
-export function exportData(dataset, { sensitive = false } = {}) {
+export async function exportData(dataset, { sensitive = false } = {}) {
   const names = dataset === 'semua' ? Object.keys(DATASETS) : [dataset];
   if (!names.every((n) => Object.hasOwn(DATASETS, n))) {
     throw new HttpError(400, 'INVALID_DATASET', `dataset must be one of ${Object.keys(DATASETS).join(', ')}, semua`);
   }
-  return Object.fromEntries(names.map((n) => [n, DATASETS[n](sensitive)]));
+  const out = {};
+  for (const n of names) out[n] = await DATASETS[n](sensitive);
+  return out;
 }

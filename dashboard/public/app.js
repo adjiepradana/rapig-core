@@ -477,68 +477,53 @@ async function loadPolicies(fill = true) {
   renderClusterKpis(latestTelemetry);
 }
 
-/* ------------------------------------------------------------------ frontoffice */
+/* ------------------------------------------------------------------ karyawan (frontoffice + backoffice) */
 
-const foState = { filters: {}, offset: 0, limit: 25 };
-async function loadFrontoffice() {
-  const q = qs({ ...foState.filters, limit: foState.limit, offset: foState.offset });
+const PENEMPATAN = { frontoffice: 'Cabang toko', backoffice: 'Kantor pusat' };
+const krState = { filters: {}, offset: 0, limit: 25 };
+async function loadKaryawan() {
+  const { include_sensitive, ...filters } = krState.filters;
   const [list, stats] = await Promise.all([
-    api('GET', `/api/data/frontoffice/employees?${q}`),
-    api('GET', `/api/data/frontoffice/stats?${qs({ ...foState.filters, q: undefined, group_by: $('#fo-group').value })}`),
+    api('GET', `/api/karyawan/employees?${qs({ ...filters, include_sensitive, limit: krState.limit, offset: krState.offset })}`),
+    api('GET', `/api/karyawan/stats?${qs({ ...filters, group_by: $('#kr-group').value })}`),
   ]);
-  renderTable($('#fo-table'), [
+  const option = (value) => h('option', { value });
+  $('#dl-kr-divisi').replaceChildren(...list.options.divisi.map(option));
+  $('#dl-kr-jabatan').replaceChildren(...list.options.jabatan.map(option));
+  renderTable($('#kr-table'), [
     { label: 'NIP', key: 'nip' },
     { label: 'Nama', key: 'nama_lengkap' },
-    { label: 'Jabatan', key: 'jenis_pekerjaan' },
-    { label: 'Kategori', fmt: (r) => r.kategori_jabatan || '–' },
-    { label: 'Sub divisi', fmt: (r) => r.sub_divisi || '–' },
+    { label: 'Penempatan', fmt: (r) => PENEMPATAN[r.klaster] },
+    { label: 'Divisi', key: 'divisi' },
+    { label: 'Jabatan', key: 'jabatan' },
+    { label: 'Kategori', key: 'kategori_jabatan' },
     { label: 'Cabang', key: 'cabang_toko' },
-    { label: 'Perusahaan', fmt: (r) => r.perusahaan || '–' },
+    { label: 'Perusahaan', key: 'perusahaan' },
     { label: 'Provinsi', key: 'provinsi' },
-    { label: 'Kota', key: 'kota' },
+    { label: 'Kota / asal kota', key: 'kota' },
     { label: 'Kecamatan', key: 'kecamatan' },
-    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-warn'}` }, r.status_aktif ? 'aktif' : 'nonaktif') },
-    { label: '', fmt: (r) => (r.status_aktif ? h('button', { class: 'btn small danger', onclick: () => deactivateFo(r) }, 'Nonaktifkan') : '') },
+    { label: 'Status', fmt: (r) => (r.status_aktif === null ? '–' : h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-warn'}` }, r.status_aktif ? 'aktif' : 'nonaktif')) },
+    include_sensitive === '1'
+      ? { label: 'Data sensitif (didekripsi)', wrap: true, fmt: (r) => (r.data_sensitif ? Object.entries(r.data_sensitif).map(([k, v]) => `${k}: ${v}`).join(' · ') : r.data_sensitif_error ?? '–') }
+      : { label: 'Data sensitif', fmt: (r) => (r.has_data_sensitif ? '🔒 terenkripsi' : '–') },
+    { label: '', fmt: (r) => (r.status_aktif ? h('button', { class: 'btn small danger', onclick: () => deactivateKaryawan(r) }, 'Nonaktifkan') : '') },
   ], list.data);
-  renderPager($('#fo-pager'), list, (o) => { foState.offset = o; loadFrontoffice().catch(fail); });
-  renderBars($('#fo-stats'), stats.data.map((r) => ({
-    label: r.key, value: r.total,
-    extra: [{ label: 'Aktif', value: fmtNum(r.aktif) }, ...Object.entries(r.per_jenis_pekerjaan ?? {}).map(([jabatan, n]) => ({ label: jabatan, value: fmtNum(n) }))],
+  renderPager($('#kr-pager'), list, (o) => { krState.offset = o; loadKaryawan().catch(fail); });
+  renderBars($('#kr-stats'), stats.data.map((r) => ({
+    label: stats.group_by === 'klaster' ? PENEMPATAN[r.key] : r.key, value: r.total,
+    extra: Object.entries(PENEMPATAN).filter(([k]) => r[k]).map(([k, label]) => ({ label, value: fmtNum(r[k]) })),
   })));
 }
-async function deactivateFo(r) {
+/** Only branch employees have an active status. */
+async function deactivateKaryawan(r) {
   if (!confirm(`Nonaktifkan ${r.nama_lengkap} (${r.nip})?`)) return;
-  await api('DELETE', `/api/data/frontoffice/employees/${r.id}`).catch(fail);
-  toast('Karyawan dinonaktifkan');
-  loadFrontoffice().catch(fail);
+  try { await api('DELETE', `/api/data/frontoffice/employees/${r.id}`); toast('Karyawan dinonaktifkan'); await loadKaryawan(); }
+  catch (err) { fail(err); }
 }
-
-/* ------------------------------------------------------------------ backoffice */
-
-const boState = { filters: {}, offset: 0, limit: 25 };
-async function loadBackoffice() {
-  const q = qs({ ...boState.filters, limit: boState.limit, offset: boState.offset });
-  const [list, stats] = await Promise.all([
-    api('GET', `/api/data/backoffice/employees?${q}`),
-    api('GET', `/api/data/backoffice/stats?${qs({
-      divisi: boState.filters.divisi, asal_kota_kabupaten: boState.filters.asal_kota_kabupaten,
-      perusahaan: boState.filters.perusahaan, jabatan: boState.filters.jabatan, group_by: $('#bo-group').value,
-    })}`),
-  ]);
-  const reveal = boState.filters.include_sensitive === '1';
-  renderTable($('#bo-table'), [
-    { label: 'NIP', key: 'nip' },
-    { label: 'Nama', key: 'nama_lengkap' },
-    { label: 'Divisi', key: 'divisi' },
-    { label: 'Jabatan', fmt: (r) => r.jabatan || '–' },
-    { label: 'Perusahaan', fmt: (r) => r.perusahaan || '–' },
-    { label: 'Asal kota/kab.', key: 'asal_kota_kabupaten' },
-    reveal
-      ? { label: 'Data sensitif (didekripsi)', wrap: true, fmt: (r) => (r.data_sensitif ? Object.entries(r.data_sensitif).map(([k, v]) => `${k}: ${v}`).join(' · ') : '–') }
-      : { label: 'Data sensitif', fmt: (r) => (r.has_data_sensitif ? '🔒 terenkripsi' : '–') },
-  ], list.data);
-  renderPager($('#bo-pager'), list, (o) => { boState.offset = o; loadBackoffice().catch(fail); });
-  renderBars($('#bo-stats'), stats.data.map((r) => ({ label: r.key, value: r.total })));
+/** Shows the fields of the chosen placement; a disabled fieldset is neither validated nor submitted. */
+function syncKaryawanForm() {
+  const klaster = $('#kr-create').elements.klaster.value;
+  $$('#kr-create fieldset').forEach((f) => { f.hidden = f.disabled = f.dataset.klaster !== klaster; });
 }
 
 /* ------------------------------------------------------------------ transactions */
@@ -836,7 +821,7 @@ async function loadAudit() {
 
 const fail = (err) => toast(err.message, true);
 const loaders = {
-  overview: async () => {}, policies: () => loadPolicies(true), frontoffice: loadFrontoffice, backoffice: loadBackoffice,
+  overview: async () => {}, policies: () => loadPolicies(true), karyawan: loadKaryawan,
   transactions: loadTransactions, wilayah: async () => { if (latestAnalytics) renderAnalytics(latestAnalytics); else renderAnalytics(await api('GET', '/api/analytics')); },
   import: async () => { await refreshClear(); }, nasabah: loadNasabah, access: loadAccess, logs: async () => { renderLive(); await loadAudit(); },
 };
@@ -869,23 +854,20 @@ function bindForms() {
   });
   $('#policy-reload').addEventListener('click', () => loadPolicies(true).catch(fail));
 
-  $('#fo-filters').addEventListener('submit', (e) => { e.preventDefault(); foState.filters = formObj(e.target); foState.offset = 0; loadFrontoffice().catch(fail); });
-  $('#fo-group').addEventListener('change', () => loadFrontoffice().catch(fail));
-  $('#fo-create').addEventListener('submit', async (e) => {
+  $('#kr-filters').addEventListener('submit', (e) => { e.preventDefault(); krState.filters = formObj(e.target); krState.offset = 0; loadKaryawan().catch(fail); });
+  $('#kr-group').addEventListener('change', () => loadKaryawan().catch(fail));
+  $('#kr-create').elements.klaster.addEventListener('change', syncKaryawanForm);
+  syncKaryawanForm(); // browsers may restore the select after a reload
+  $('#kr-create').addEventListener('submit', async (e) => {
     e.preventDefault();
-    try { await api('POST', '/api/data/frontoffice/employees', formObj(e.target)); e.target.reset(); toast('Karyawan frontoffice ditambahkan'); loadFrontoffice(); }
-    catch (err) { fail(err); }
-  });
-
-  $('#bo-filters').addEventListener('submit', (e) => { e.preventDefault(); boState.filters = formObj(e.target); boState.offset = 0; loadBackoffice().catch(fail); });
-  $('#bo-group').addEventListener('change', () => loadBackoffice().catch(fail));
-  $('#bo-create').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const { nik, alamat, no_rekening, ...rest } = formObj(e.target);
+    const { klaster, nik, alamat, no_rekening, ...rest } = formObj(e.target);
     const data_sensitif = Object.fromEntries(Object.entries({ nik, alamat, no_rekening }).filter(([, v]) => v));
     try {
-      await api('POST', '/api/data/backoffice/employees', { ...rest, ...(Object.keys(data_sensitif).length ? { data_sensitif } : {}) });
-      e.target.reset(); toast('Karyawan backoffice ditambahkan (data sensitif terenkripsi)'); loadBackoffice();
+      await api('POST', `/api/data/${klaster}/employees`, { ...rest, ...(Object.keys(data_sensitif).length ? { data_sensitif } : {}) });
+      e.target.reset();
+      e.target.elements.klaster.value = klaster;
+      toast(`Karyawan ${PENEMPATAN[klaster].toLowerCase()} ditambahkan`);
+      await loadKaryawan();
     } catch (err) { fail(err); }
   });
 
@@ -958,7 +940,8 @@ async function startApp(me) {
   $('#whoami').textContent = `${me.username} (${me.role})`;
   await loadPolicies(true).catch(fail);
   connectEvents();
-  const tab = location.hash.slice(1);
+  const hash = location.hash.slice(1);
+  const tab = ['frontoffice', 'backoffice'].includes(hash) ? 'karyawan' : hash; // old bookmarks
   showTab(loaders[tab] ? tab : 'overview');
 }
 

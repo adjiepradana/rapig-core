@@ -1,279 +1,156 @@
-// node:sqlite connections + schema for control.db and the three cluster databases.
-// Every file runs in WAL mode so heavy gold-transaction writes never block reads of
-// employee data (they live in physically separate files anyway).
-import { DatabaseSync } from 'node:sqlite';
-import { join } from 'node:path';
-import { mkdirSync, chmodSync, existsSync } from 'node:fs';
-import { DATA_DIR } from '../shared/secrets.js';
-import { setupRollups } from './rollups.js';
+// PostgreSQL access for all services: one database, one connection pool per process.
+// Queries take ? or :name placeholders. Inside transaction() every query of the same async call chain
+// automatically uses the transaction's connection, so repositories need not pass it around.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import pg from 'pg';
+import { SCHEMA, SCHEMA_VERSION } from './schema.js';
 
-const NOW = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
+// COUNT / SUM / BIGINT / NUMERIC as JS numbers: all amounts here are far below 2^53.
+pg.types.setTypeParser(pg.types.builtins.INT8, Number);
+pg.types.setTypeParser(pg.types.builtins.NUMERIC, Number);
 
-const SCHEMAS = {
-  control: `
-    CREATE TABLE IF NOT EXISTS api_keys (
-      id              INTEGER PRIMARY KEY,
-      key_id          TEXT NOT NULL UNIQUE,
-      key_hash        TEXT NOT NULL,              -- sha256(full key), hex
-      hmac_secret_enc TEXT NOT NULL,              -- AES-256-GCM
-      label           TEXT NOT NULL,
-      cabang_toko     TEXT,                       -- branch binding (NULL = not branch-bound)
-      scopes          TEXT NOT NULL,              -- JSON array of cluster names
-      status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
-      created_at      TEXT NOT NULL DEFAULT ${NOW},
-      last_used_at    TEXT,
-      revoked_at      TEXT
-    );
-    CREATE TABLE IF NOT EXISTS admin_users (
-      id            INTEGER PRIMARY KEY,
-      username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      password_hash TEXT NOT NULL,                -- scrypt$N$r$p$salt$hash
-      role          TEXT NOT NULL CHECK (role IN ('admin','backoffice')),
-      scopes        TEXT NOT NULL,
-      disabled      INTEGER NOT NULL DEFAULT 0,
-      session_version INTEGER NOT NULL DEFAULT 0, -- bumped to end every session of the account
-      created_at    TEXT NOT NULL DEFAULT ${NOW},
-      last_login_at TEXT
-    );
-    CREATE TABLE IF NOT EXISTS revoked_sessions (
-      jti        TEXT PRIMARY KEY,
-      expires_at INTEGER NOT NULL
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS audit_logs (
-      id         INTEGER PRIMARY KEY,
-      ts         TEXT NOT NULL DEFAULT ${NOW},
-      category   TEXT NOT NULL CHECK (category IN ('gateway','admin','auth')),
-      request_id TEXT,
-      actor      TEXT,
-      actor_type TEXT,
-      ip         TEXT,
-      cluster    TEXT,
-      method     TEXT,
-      path       TEXT,
-      status     INTEGER,
-      latency_ms REAL,
-      bytes_in   INTEGER,
-      bytes_out  INTEGER,
-      detail     TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(ts);
-    CREATE INDEX IF NOT EXISTS idx_audit_cluster ON audit_logs(cluster, ts);
-    CREATE TABLE IF NOT EXISTS used_nonces (
-      nonce_key  TEXT PRIMARY KEY,
-      expires_at INTEGER NOT NULL
-    ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS idx_nonce_exp ON used_nonces(expires_at);
-  `,
-  frontoffice: `
-    CREATE TABLE IF NOT EXISTS frontoffice_employees (
-      id               INTEGER PRIMARY KEY,
-      nip              TEXT NOT NULL UNIQUE,
-      nama_lengkap     TEXT NOT NULL,
-      jenis_pekerjaan  TEXT NOT NULL,             -- free text: follows the imported data
-      cabang_toko      TEXT NOT NULL,
-      perusahaan       TEXT,
-      sub_divisi       TEXT,
-      kategori_jabatan TEXT,
-      provinsi         TEXT NOT NULL,
-      kota             TEXT NOT NULL,
-      kecamatan        TEXT NOT NULL,
-      status_aktif     INTEGER NOT NULL DEFAULT 1 CHECK (status_aktif IN (0,1)),
-      created_at       TEXT NOT NULL DEFAULT ${NOW},
-      updated_at       TEXT NOT NULL DEFAULT ${NOW}
-    );
-    CREATE INDEX IF NOT EXISTS idx_fo_cabang ON frontoffice_employees(cabang_toko);
-    CREATE INDEX IF NOT EXISTS idx_fo_wilayah ON frontoffice_employees(provinsi, kota, kecamatan);
-    CREATE INDEX IF NOT EXISTS idx_fo_jenis ON frontoffice_employees(jenis_pekerjaan);
-  `,
-  backoffice: `
-    CREATE TABLE IF NOT EXISTS backoffice_employees (
-      id                  INTEGER PRIMARY KEY,
-      nip                 TEXT NOT NULL UNIQUE,
-      nama_lengkap        TEXT NOT NULL,
-      divisi              TEXT NOT NULL,         -- free text: follows the imported data
-      asal_kota_kabupaten TEXT NOT NULL,
-      perusahaan          TEXT,
-      jabatan             TEXT,
-      data_sensitif_enc   TEXT,                  -- AES-256-GCM(JSON)
-      created_at          TEXT NOT NULL DEFAULT ${NOW},
-      updated_at          TEXT NOT NULL DEFAULT ${NOW}
-    );
-    CREATE INDEX IF NOT EXISTS idx_bo_divisi ON backoffice_employees(divisi);
-    CREATE INDEX IF NOT EXISTS idx_bo_asal ON backoffice_employees(asal_kota_kabupaten);
-  `,
-  transactions: `
-    CREATE TABLE IF NOT EXISTS transaction_users (
-      id              INTEGER PRIMARY KEY,
-      nama_user       TEXT NOT NULL,
-      no_telepon      TEXT NOT NULL,             -- AES-256-GCM ciphertext
-      no_telepon_idx  TEXT NOT NULL UNIQUE,      -- HMAC blind index for lookup/uniqueness
-      no_telepon_mask TEXT NOT NULL,             -- e.g. 0812****7890 for display
-      status_jual     INTEGER NOT NULL DEFAULT 0 CHECK (status_jual IN (0,1)),
-      status_beli     INTEGER NOT NULL DEFAULT 0 CHECK (status_beli IN (0,1)),
-      transaksi_lama  INTEGER NOT NULL DEFAULT 0 CHECK (transaksi_lama IN (0,1)), -- migrated "pernah transaksi" without detail
-      provinsi        TEXT NOT NULL,
-      kota_kabupaten  TEXT NOT NULL,
-      kecamatan       TEXT NOT NULL,
-      created_at      TEXT NOT NULL DEFAULT ${NOW},
-      updated_at      TEXT NOT NULL DEFAULT ${NOW}
-    );
-    CREATE INDEX IF NOT EXISTS idx_tu_wilayah ON transaction_users(provinsi, kota_kabupaten, kecamatan);
-    CREATE TABLE IF NOT EXISTS gold_transactions (
-      id              INTEGER PRIMARY KEY,
-      user_id         INTEGER NOT NULL REFERENCES transaction_users(id),
-      jenis_aktivitas TEXT NOT NULL CHECK (jenis_aktivitas IN ('JUAL_EMAS','BELI_EMAS','HANYA_DAFTAR')),
-      gramasi         REAL NOT NULL DEFAULT 0 CHECK (gramasi >= 0),
-      nominal         INTEGER NOT NULL DEFAULT 0 CHECK (nominal >= 0),
-      waktu_transaksi TEXT NOT NULL DEFAULT ${NOW},
-      request_id      TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_gt_user ON gold_transactions(user_id, waktu_transaksi);
-    CREATE INDEX IF NOT EXISTS idx_gt_jenis ON gold_transactions(jenis_aktivitas, waktu_transaksi);
-    CREATE TABLE IF NOT EXISTS audit_trail (
-      id           INTEGER PRIMARY KEY,
-      ts           TEXT NOT NULL DEFAULT ${NOW},
-      request_id   TEXT,
-      actor        TEXT NOT NULL,
-      actor_type   TEXT NOT NULL,
-      action       TEXT NOT NULL,
-      entity       TEXT NOT NULL,
-      entity_id    INTEGER,
-      payload_hash TEXT NOT NULL,
-      prev_hash    TEXT NOT NULL,
-      hash         TEXT NOT NULL UNIQUE          -- sha256 chain => tamper evident
-    );
-    -- Ledger & audit trail are append-only.
-    CREATE TRIGGER IF NOT EXISTS trg_gt_no_update BEFORE UPDATE ON gold_transactions
-      BEGIN SELECT RAISE(ABORT, 'gold_transactions is append-only'); END;
-    CREATE TRIGGER IF NOT EXISTS trg_gt_no_delete BEFORE DELETE ON gold_transactions
-      BEGIN SELECT RAISE(ABORT, 'gold_transactions is append-only'); END;
-    CREATE TRIGGER IF NOT EXISTS trg_at_no_update BEFORE UPDATE ON audit_trail
-      BEGIN SELECT RAISE(ABORT, 'audit_trail is append-only'); END;
-    CREATE TRIGGER IF NOT EXISTS trg_at_no_delete BEFORE DELETE ON audit_trail
-      BEGIN SELECT RAISE(ABORT, 'audit_trail is append-only'); END;
-  `,
+const LEDGER_LOCK = 720_001;
+const SCHEMA_LOCK = 720_002;
+const LOCK_TIMEOUT_MS = 5000; // then the caller gets 503 DB_BUSY
+
+let pool = null;
+const current = new AsyncLocalStorage(); // the open transaction: { client, ledger }
+
+function getPool() {
+  if (pool) return pool;
+  if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL belum diisi, mis. postgres://rapig:password@127.0.0.1:5432/rapig');
+  pool = new pg.Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: Number(process.env.RAPIG_DB_POOL || 10),
+    connectionTimeoutMillis: 5000,
+    application_name: `rapig-core:${process.env.RAPIG_SERVICE || 'main'}`,
+  });
+  pool.on('error', (err) => console.error('[db] idle connection lost:', err.message)); // the pool reconnects by itself
+  return pool;
+}
+
+/* ------------------------------------------------------------------ queries */
+
+const compiled = new Map();
+/** ? and :name -> $1, $2, ... (leaves 'string literals' and ::casts alone). */
+function compile(sql) {
+  let c = compiled.get(sql);
+  if (c) return c;
+  const names = [];
+  let positional = 0;
+  const text = sql.replace(/'(?:[^']|'')*'|::|:([a-z_]\w*)|\?/gi, (m, name) => {
+    if (m === '?') return `$${++positional}`;
+    if (!name) return m;
+    if (!names.includes(name)) names.push(name);
+    return `$${names.indexOf(name) + 1}`;
+  });
+  c = { text, names };
+  if (compiled.size >= 500) compiled.delete(compiled.keys().next().value); // filter combinations are unbounded
+  compiled.set(sql, c);
+  return c;
+}
+
+/** PostgreSQL text cannot hold NUL characters. */
+const clean = (v) => {
+  if (typeof v === 'string') return v.includes('\0') ? v.replaceAll('\0', '\uFFFD') : v;
+  return Array.isArray(v) ? v.map(clean) : v;
 };
 
-export const DB_NAMES = Object.keys(SCHEMAS);
-const handles = new Map();
-
-/** Opens (or returns the cached) connection for one database and applies its schema. */
-export function getDb(name) {
-  if (!SCHEMAS[name]) throw new Error(`unknown database ${name}`);
-  let db = handles.get(name);
-  if (db) return db;
-  mkdirSync(DATA_DIR, { recursive: true });
-  db = new DatabaseSync(join(DATA_DIR, `${name}.db`));
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
-    PRAGMA busy_timeout = 5000;
-    PRAGMA foreign_keys = ON;
-    PRAGMA temp_store = MEMORY;
-    PRAGMA cache_size = -8192;      -- 8 MB (default 2 MB); kept small, the pod has 512 MB for all processes
-    PRAGMA mmap_size = 268435456;
-  `);
-  if (name === 'frontoffice') dropFixedValues(db, 'frontoffice_employees', 'jenis_pekerjaan');
-  if (name === 'backoffice') dropFixedValues(db, 'backoffice_employees', 'divisi');
-  db.exec(SCHEMAS[name]);
-  // Columns added after the first release.
-  if (name === 'control') addColumn(db, 'admin_users', 'session_version INTEGER NOT NULL DEFAULT 0');
-  if (name === 'frontoffice') {
-    addColumn(db, 'frontoffice_employees', 'perusahaan TEXT');
-    addColumn(db, 'frontoffice_employees', 'sub_divisi TEXT');
-    addColumn(db, 'frontoffice_employees', 'kategori_jabatan TEXT');
-  }
-  if (name === 'backoffice') {
-    addColumn(db, 'backoffice_employees', 'perusahaan TEXT');
-    addColumn(db, 'backoffice_employees', 'jabatan TEXT');
-  }
-  if (name === 'transactions') {
-    addColumn(db, 'transaction_users', 'transaksi_lama INTEGER NOT NULL DEFAULT 0 CHECK (transaksi_lama IN (0,1))');
-    addColumn(db, 'transaction_users', 'cabang_toko TEXT'); // NULL = registered centrally; branch keys cannot see it
-    addColumn(db, 'transaction_users', 'data_tambahan_enc TEXT'); // free-form customer columns, AES-256-GCM(JSON)
-    db.exec('CREATE INDEX IF NOT EXISTS idx_tu_cabang ON transaction_users(cabang_toko)');
-    setupRollups(db);
-  }
-  cacheStatements(db);
-  // Databases hold PII / credentials: owner-only file permissions (incl. WAL & shared-memory files).
-  for (const suffix of ['', '-wal', '-shm']) {
-    const f = join(DATA_DIR, `${name}.db${suffix}`);
-    try { if (existsSync(f)) chmodSync(f, 0o600); } catch { /* not fatal (e.g. Windows) */ }
-  }
-  handles.set(name, db);
-  return db;
+function query(sql, params) {
+  const { text, names } = compile(sql);
+  const values = (Array.isArray(params) ? params : names.map((n) => params[n])).map(clean);
+  return (current.getStore()?.client ?? getPool()).query(text, values);
 }
+
+export const all = async (sql, params = []) => (await query(sql, params)).rows;
+export const get = async (sql, params = []) => (await query(sql, params)).rows[0];
+/** Returns the number of affected rows. */
+export const run = async (sql, params = []) => (await query(sql, params)).rowCount;
+
+/** Inserts many rows with one statement. columns: { name: sqlType }; missing values become NULL. */
+export async function bulkInsert(table, columns, rows, suffix = '') {
+  if (!rows.length) return 0;
+  const names = Object.keys(columns);
+  return run(
+    `INSERT INTO ${table} (${names.join(', ')}) SELECT * FROM unnest(${names.map((n) => `?::${columns[n]}[]`).join(', ')}) ${suffix}`,
+    names.map((n) => rows.map((r) => r[n] ?? null)),
+  );
+}
+
+/* ------------------------------------------------------------------ transactions */
 
 /**
- * The first release limited jabatan / divisi to a fixed list (CHECK ... IN (...)). SQLite cannot drop a
- * CHECK, so an old table is renamed away, recreated from the current schema, and its rows copied back.
+ * Runs fn in a transaction (joins the open one, if any).
+ * ledger: also take the lock that serializes every write to customers, ledger and audit trail. The audit
+ * trail is a hash chain, so two writers must never append to it at the same time. Always taken first, which
+ * also rules out deadlocks between those tables.
  */
-function dropFixedValues(db, table, column) {
-  const old = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)?.sql;
-  if (!old || !new RegExp(`CHECK\\s*\\(\\s*${column}\\s+IN`, 'i').test(old)) return;
-  const columns = db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all().map((c) => c.name).join(', ');
-  db.exec('BEGIN IMMEDIATE');
+export async function transaction(fn, { ledger = false } = {}) {
+  const open = current.getStore();
+  if (open) {
+    if (ledger && !open.ledger) throw new Error('the ledger lock must be taken by the outermost transaction');
+    return fn();
+  }
+  const client = await getPool().connect();
+  const ignore = () => {}; // a connection lost between two queries: the next query reports it
+  client.on('error', ignore);
+  let broken;
   try {
-    db.exec(`ALTER TABLE ${table} RENAME TO ${table}_old`);
-    for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(`${table}_old`)) {
-      db.exec(`DROP INDEX ${name}`);
-    }
-    db.exec(SCHEMAS[table.startsWith('front') ? 'frontoffice' : 'backoffice']);
-    db.exec(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM ${table}_old; DROP TABLE ${table}_old;`);
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
-}
-
-function addColumn(db, table, definition) {
-  try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`); }
-  catch (err) { if (!/duplicate column/i.test(err.message)) throw err; }
-}
-
-/** Compiling SQL costs more than running most of these queries, so each text is prepared once. */
-function cacheStatements(db) {
-  const cache = new Map();
-  const prepare = db.prepare.bind(db);
-  db.prepare = (sql) => {
-    let stmt = cache.get(sql);
-    if (!stmt) {
-      stmt = prepare(sql);
-      if (cache.size >= 200) cache.delete(cache.keys().next().value); // filter combinations are unbounded
-      cache.set(sql, stmt);
-    }
-    return stmt;
-  };
-}
-
-export function initAll() {
-  for (const name of DB_NAMES) getDb(name);
-}
-
-export function closeAll() {
-  for (const [name, db] of handles) {
-    try { db.exec('PRAGMA wal_checkpoint(PASSIVE)'); db.close(); } catch { /* ignore */ }
-    handles.delete(name);
-  }
-}
-
-/** Runs fn inside BEGIN IMMEDIATE ... COMMIT (rolls back on throw). */
-export function withTransaction(db, fn) {
-  // Nested inside an open transaction (bulk import) this becomes a savepoint.
-  let nested = false;
-  try { db.exec('BEGIN IMMEDIATE'); }
-  catch (err) {
-    if (!/within a transaction/i.test(err.message)) throw err;
-    nested = true;
-    db.exec('SAVEPOINT nested');
-  }
-  try {
-    const out = fn();
-    db.exec(nested ? 'RELEASE nested' : 'COMMIT');
+    await client.query(`BEGIN; SET LOCAL lock_timeout = ${LOCK_TIMEOUT_MS};${ledger ? ` SELECT pg_advisory_xact_lock(${LEDGER_LOCK});` : ''}`);
+    const out = await current.run({ client, ledger }, fn);
+    await client.query('COMMIT');
     return out;
   } catch (err) {
-    try { db.exec(nested ? 'ROLLBACK TO nested; RELEASE nested' : 'ROLLBACK'); } catch { /* already rolled back */ }
+    try { await client.query('ROLLBACK'); } catch (e) { broken = e; }
     throw err;
+  } finally {
+    client.off('error', ignore);
+    client.release(broken);
   }
+}
+
+/** The next n ids of a ledger table. Gapless, also after a rolled back import; safe because of the ledger lock. */
+export async function nextIds(table, n) {
+  if (!current.getStore()?.ledger) throw new Error('nextIds needs the ledger lock');
+  const { id } = await get(`SELECT COALESCE(MAX(id), 0) AS id FROM ${table}`);
+  return Array.from({ length: n }, (_, i) => id + i + 1);
+}
+
+/* ------------------------------------------------------------------ errors */
+
+export const isUniqueViolation = (err) => err?.code === '23505';
+/** A value PostgreSQL cannot read as the column's type, e.g. user_id=abc, or one that is out of range. */
+export const isBadInput = (err) => ['22P02', '22003', '22007', '22008'].includes(err?.code);
+/** Locked, overloaded, restarting or unreachable: worth a retry. */
+export const isUnavailable = (err) => /^(55P03|40P01|40001|53\d{3}|57P0[1-5]|08\w{3}|ECONN\w+|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE)$/.test(err?.code ?? '')
+  || /timeout exceeded when trying to connect|Connection terminated/i.test(err?.message ?? '');
+
+/* ------------------------------------------------------------------ lifecycle */
+
+/** Waits for the server (it may still be starting), then creates the schema if needed. */
+export async function initDb({ waitMs = 60_000 } = {}) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try { await get('SELECT 1'); break; }
+    catch (err) {
+      if (!isUnavailable(err) || Date.now() > deadline) throw err;
+      console.log(`[db] menunggu PostgreSQL: ${err.message}`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  await transaction(async () => {
+    await run(`SELECT pg_advisory_xact_lock(${SCHEMA_LOCK})`);
+    await run('CREATE TABLE IF NOT EXISTS skema (versi INTEGER NOT NULL)');
+    const versi = (await get('SELECT versi FROM skema'))?.versi;
+    if (versi === SCHEMA_VERSION) return;
+    if (versi !== undefined) throw new Error(`skema database versi ${versi}, aplikasi ini butuh versi ${SCHEMA_VERSION}`);
+    await current.getStore().client.query(SCHEMA);
+    await run('INSERT INTO skema (versi) VALUES (?)', [SCHEMA_VERSION]);
+  });
+}
+
+export async function closeDb() {
+  const p = pool;
+  pool = null;
+  await p?.end();
 }

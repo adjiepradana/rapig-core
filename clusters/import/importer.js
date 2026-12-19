@@ -1,14 +1,19 @@
-// Bulk import. Preview and commit run the exact same code inside SQL transactions;
+// Bulk import. Preview and commit run the exact same code inside one SQL transaction;
 // preview simply rolls everything back, so its numbers are what a commit would do.
-import { getDb, withTransaction } from '../dbManager.js';
+//
+// Rows are handled in chunks: look up everything the chunk refers to, decide row by row in memory, then
+// write the chunk with a few bulk statements. One round trip per row would take hours for large files.
+import { all, get, run, transaction } from '../dbManager.js';
 import { blindIndex, PURPOSE } from '../cryptoVault.js';
-import { HttpError } from '../handlers/common.js';
+import { HttpError, nowIso } from '../handlers/common.js';
 import * as frontoffice from '../handlers/frontofficeRepo.js';
 import * as backoffice from '../handlers/backofficeRepo.js';
 import * as transactions from '../handlers/transactionRepo.js';
 import { parseUpload } from './parsers.js';
 import { classify, fieldForColumn, extraColumnName, key, typeKey } from './classify.js';
 
+const CHUNK = 1000;
+const ROLLBACK = Symbol('preview');
 const CLUSTERS = ['frontoffice', 'backoffice', 'transactions'];
 const REPOS = { frontoffice, backoffice };
 const CATEGORIES = {
@@ -20,50 +25,148 @@ const MAX_ERRORS = 100;
 const TYPE_COLUMN = { frontoffice: ['frontoffice_employees', 'jenis_pekerjaan'], backoffice: ['backoffice_employees', 'divisi'] };
 
 /** typeKey -> stored spelling of every jabatan (frontoffice) / divisi (backoffice) already in the data. */
-function knownTypes() {
-  return Object.fromEntries(Object.entries(TYPE_COLUMN).map(([cluster, [table, column]]) => {
-    const rows = getDb(cluster).prepare(`SELECT ${column} AS v, COUNT(*) AS n FROM ${table} GROUP BY ${column} ORDER BY n DESC`).all();
-    const types = new Map();
-    for (const { v } of rows) if (!types.has(typeKey(v))) types.set(typeKey(v), v); // most used spelling wins
-    return [cluster, types];
-  }));
+async function knownTypes() {
+  const out = {};
+  for (const [cluster, [table, column]] of Object.entries(TYPE_COLUMN)) {
+    const types = out[cluster] = new Map();
+    for (const { v } of await all(`SELECT ${column} AS v, COUNT(*) AS n FROM ${table} GROUP BY ${column} ORDER BY n DESC, v`)) {
+      if (!types.has(typeKey(v))) types.set(typeKey(v), v); // most used spelling wins
+    }
+  }
+  return out;
 }
 
-/** Returns 'inserted', 'updated' or 'skipped'; throws HttpError for invalid rows. */
-function importTransaction({ body, waktu, flags }, ctx) {
-  const { jenis_aktivitas, gramasi, nominal, ...profile } = body;
-  const db = getDb('transactions');
-  const phone = transactions.normalizePhone(profile.no_telepon);
-  return withTransaction(db, () => {
-    const existing = db.prepare('SELECT id, cabang_toko FROM transaction_users WHERE no_telepon_idx = ?')
-      .get(blindIndex(phone, PURPOSE.CUSTOMER_PHONE));
-    if (existing && ctx.actor.cabang && existing.cabang_toko !== ctx.actor.cabang) {
+const phoneIndex = (body) => blindIndex(transactions.normalizePhone(body.no_telepon), PURPOSE.CUSTOMER_PHONE);
+const employeeKey = (cluster, nip) => `${cluster}|${nip}`;
+const ledgerKey = (userId, r) => [userId, r.jenis_aktivitas, r.gramasi, r.nominal, r.waktu_transaksi].join('|');
+
+/** What the database holds for the rows of one chunk, plus what the chunk is going to add to it. */
+class Chunk {
+  employees = new Map(); // klaster|nip -> already there?
+  customers = new Map(); // phone index -> row (stored or about to be), null = unknown
+  ledger = new Set();    // entries that were there before this import
+  newEmployees = { frontoffice: [], backoffice: [] };
+  newCustomers = new Set();
+  changedCustomers = new Set();
+  newRecords = [];
+  audit = [];            // { action, entity, row, payload() }: ids are only known once the rows are written
+
+  constructor(ctx) { this.ctx = ctx; }
+
+  /** Looks up everything these items refer to that has not been looked up yet. */
+  async load(items) {
+    const nips = new Set();
+    const phones = new Set();
+    for (const item of items) {
+      if (item.error) continue;
+      if (item.cluster !== 'transactions') {
+        const nip = String(item.body.nip ?? '').trim();
+        if (nip && !this.employees.has(employeeKey(item.cluster, nip))) nips.add(nip);
+      } else {
+        try {
+          const idx = phoneIndex(item.body);
+          if (!this.customers.has(idx)) phones.add(idx);
+        } catch { /* reported when the row is handled */ }
+      }
+    }
+    if (nips.size) {
+      for (const nip of nips) for (const c of Object.keys(REPOS)) if (!this.employees.has(employeeKey(c, nip))) this.employees.set(employeeKey(c, nip), false);
+      for (const r of await all('SELECT klaster, nip FROM karyawan WHERE nip = ANY(?)', [[...nips]])) this.employees.set(employeeKey(r.klaster, r.nip), true);
+    }
+    if (phones.size) {
+      for (const idx of phones) this.customers.set(idx, null);
+      const rows = await all(`SELECT id, no_telepon_idx, cabang_toko, status_jual, status_beli, transaksi_lama, data_tambahan_enc
+                              FROM transaction_users WHERE no_telepon_idx = ANY(?)`, [[...phones]]);
+      for (const r of rows) this.customers.set(r.no_telepon_idx, r);
+      for (const r of await all(`SELECT user_id, jenis_aktivitas, gramasi, nominal, waktu_transaksi FROM gold_transactions
+                                 WHERE user_id = ANY(?) AND id <= ?`, [rows.map((r) => r.id), this.ctx.ledgerHead])) this.ledger.add(ledgerKey(r.user_id, r));
+    }
+  }
+
+  /** Returns 'inserted', 'updated' or 'skipped'; throws HttpError for invalid rows, which then leave no trace. */
+  add(item) {
+    return item.cluster === 'transactions' ? this.#addTransaction(item) : this.#addEmployee(item);
+  }
+
+  #addEmployee({ cluster, body }) {
+    const row = REPOS[cluster].buildEmployee(body, this.ctx.actor);
+    const id = employeeKey(cluster, row.nip);
+    if (this.employees.get(id)) return 'skipped';
+    this.employees.set(id, true);
+    this.newEmployees[cluster].push(row);
+    return 'inserted';
+  }
+
+  #addTransaction({ body, waktu, flags }) {
+    const { actor, requestId } = this.ctx;
+    const { jenis_aktivitas, gramasi, nominal, ...profile } = body;
+    const idx = phoneIndex(profile);
+    let row = this.customers.get(idx);
+    if (row && actor.cabang && row.cabang_toko !== actor.cabang) {
       throw new HttpError(403, 'FORBIDDEN', 'nomor telepon sudah terdaftar di luar cabang ini');
     }
-    let userId = existing?.id;
-    const isNew = !userId;
-    if (isNew) userId = transactions.registerUser(profile, ctx.actor, ctx.requestId, { waktu }).body.data.id;
-    const flagged = transactions.markTransacted(userId, flags, ctx.actor, ctx.requestId);
-    const enriched = !isNew && transactions.addExtraColumns(userId, profile.data_tambahan, ctx.actor, ctx.requestId);
-    if (jenis_aktivitas === 'HANYA_DAFTAR') return isNew ? 'inserted' : (flagged || enriched ? 'updated' : 'skipped');
+    // 1. everything that can fail
+    const isNew = !row;
+    const user = isNew ? transactions.buildUser(profile, actor, waktu) : null;
+    const extra = isNew ? null : transactions.addMissingColumns(row, profile.data_tambahan);
+    const record = jenis_aktivitas === 'HANYA_DAFTAR' ? null : transactions.buildRecord({ user_id: 1, jenis_aktivitas, gramasi, nominal });
+    // 2. apply
+    if (isNew) {
+      row = user.row;
+      this.customers.set(idx, row);
+      this.newCustomers.add(row);
+      this.#log('USER_REGISTER', 'transaction_users', row, () => user.payload);
+      const entry = { user: row, jenis_aktivitas: 'HANYA_DAFTAR', gramasi: 0, nominal: 0, waktu_transaksi: waktu ?? nowIso(), request_id: requestId };
+      this.newRecords.push(entry);
+      this.#log('HANYA_DAFTAR', 'gold_transactions', entry, () => ({ userId: row.id }));
+    }
+    // Migration: raises "has transacted" flags, never lowers them.
+    const raised = ['status_jual', 'status_beli', 'transaksi_lama'].filter((k) => flags[k] === 1 && row[k] === 0);
+    if (raised.length) {
+      for (const k of raised) row[k] = 1;
+      this.#log('USER_MIGRATE_FLAGS', 'transaction_users', row, () => raised);
+    }
+    if (extra) {
+      row.data_tambahan_enc = extra.sealed;
+      this.#log('USER_ADD_COLUMNS', 'transaction_users', row, () => extra.added);
+    }
+    const changed = raised.length > 0 || extra !== null;
+    if (changed) this.#touch(row);
+    if (!record) return isNew ? 'inserted' : (changed ? 'updated' : 'skipped');
     // The ledger is append-only: skip entries that were already there before this import.
-    const duplicate = db.prepare(`SELECT 1 FROM gold_transactions WHERE user_id = ? AND jenis_aktivitas = ?
-                                  AND gramasi = ? AND nominal = ? AND waktu_transaksi = ? AND id <= ?`)
-      .get(userId, jenis_aktivitas, Math.round(Number(gramasi) * 10000) / 10000 || 0, Number(nominal) || 0, waktu, ctx.ledgerHead);
-    if (duplicate) return enriched ? 'updated' : 'skipped';
-    transactions.createRecord({ user_id: userId, jenis_aktivitas, gramasi, nominal }, ctx.actor, ctx.requestId, { waktu });
+    const entry = { user: row, ...record, waktu_transaksi: waktu ?? nowIso(), request_id: requestId };
+    if (row.id && this.ledger.has(ledgerKey(row.id, entry))) return extra ? 'updated' : 'skipped';
+    this.newRecords.push(entry);
+    row[transactions.FLAG_OF[jenis_aktivitas]] = 1;
+    this.#touch(row);
+    this.#log(jenis_aktivitas, 'gold_transactions', entry, () => ({ ...record, user_id: row.id }));
     return 'inserted';
-  });
-}
+  }
 
-function importRow(item, ctx) {
-  if (item.cluster === 'transactions') return importTransaction(item, ctx);
-  try {
-    REPOS[item.cluster].handle({ method: 'POST', segments: ['employees'], query: new URLSearchParams(), body: item.body, actor: ctx.actor });
-    return 'inserted';
-  } catch (err) {
-    if (err.code === 'DUPLICATE_NIP') return 'skipped';
-    throw err;
+  /** Stored customers need an UPDATE; new ones are inserted in their final state. */
+  #touch(row) { if (!this.newCustomers.has(row)) this.changedCustomers.add(row); }
+  #log(action, entity, row, payload) { this.audit.push({ action, entity, row, payload }); }
+
+  async write() {
+    for (const [cluster, rows] of Object.entries(this.newEmployees)) {
+      // An API call may have added the same NIP since load().
+      await REPOS[cluster].insertEmployees(rows, 'ON CONFLICT (klaster, nip) DO NOTHING');
+    }
+    if (this.newCustomers.size) await transactions.insertUsers([...this.newCustomers]);
+    if (this.changedCustomers.size) {
+      const rows = [...this.changedCustomers];
+      await run(`UPDATE transaction_users u SET status_jual = d.jual, status_beli = d.beli, transaksi_lama = d.lama,
+                        data_tambahan_enc = d.extra, updated_at = ?
+                 FROM unnest(?::bigint[], ?::smallint[], ?::smallint[], ?::smallint[], ?::text[]) AS d (id, jual, beli, lama, extra)
+                 WHERE u.id = d.id`,
+      [nowIso(), ...['id', 'status_jual', 'status_beli', 'transaksi_lama', 'data_tambahan_enc'].map((k) => rows.map((r) => r[k]))]);
+    }
+    if (this.newRecords.length) {
+      for (const r of this.newRecords) r.user_id = r.user.id;
+      await transactions.insertRecords(this.newRecords);
+    }
+    await transactions.appendAudit(
+      this.audit.map(({ action, entity, row, payload }) => ({ action, entity, entityId: row.id, payload: payload() })), this.ctx);
   }
 }
 
@@ -83,7 +186,7 @@ function applyMapping(rows, mapping) {
   }
 }
 
-export function runImport(buffer, { commit = false, actor, requestId = null, mapping = null }) {
+export async function runImport(buffer, { commit = false, actor, requestId = null, mapping = null }) {
   const { format, rows } = parseUpload(buffer);
   const sourceColumns = new Set();
   for (const { record } of rows) for (const c of Object.keys(record)) sourceColumns.add(c);
@@ -103,45 +206,53 @@ export function runImport(buffer, { commit = false, actor, requestId = null, map
     if (result.errors.length < MAX_ERRORS) result.errors.push({ source: row.source, line: row.line, cluster, reason });
   };
 
-  const open = [];
-  try {
-    for (const c of CLUSTERS) { getDb(c).exec('BEGIN IMMEDIATE'); open.push(getDb(c)); }
-    const ctx = {
-      actor, requestId,
-      ledgerHead: getDb('transactions').prepare('SELECT COALESCE(MAX(id), 0) AS id FROM gold_transactions').get().id,
-    };
-    const known = knownTypes();
-    for (const row of rows) {
-      const item = classify(row.record, known);
-      if (item.error) { result.unclassified++; report(row, null, item.error); continue; }
-      const tally = result.clusters[item.cluster];
-      try {
-        const outcome = importRow(item, ctx);
-        tally[outcome]++;
-        if (item.cluster === 'transactions') for (const name of Object.keys(item.body.data_tambahan)) kept.add(name);
-        if (outcome !== 'inserted') continue;
-        const typeColumn = TYPE_COLUMN[item.cluster]?.[1];
-        const type = typeColumn && item.body[typeColumn];
-        if (type && !known[item.cluster].has(typeKey(type))) { // a new type: later rows of this import join it
-          known[item.cluster].set(typeKey(type), type);
-          result.newTypes[item.cluster].push(type);
+  const importAll = async () => {
+    const ctx = { actor, requestId, ledgerHead: (await get('SELECT COALESCE(MAX(id), 0) AS id FROM gold_transactions')).id };
+    const known = await knownTypes();
+    for (let start = 0; start < rows.length; start += CHUNK) {
+      const part = rows.slice(start, start + CHUNK);
+      const items = part.map((row) => classify(row.record, known));
+      const chunk = new Chunk(ctx);
+      await chunk.load(items);
+      let newTypes = false;
+      for (const [i, row] of part.entries()) {
+        let item = items[i];
+        if (newTypes) { // a jabatan / divisi added earlier in this chunk can decide where this row goes
+          item = classify(row.record, known);
+          await chunk.load([item]);
         }
-        for (const name of CATEGORIES[item.cluster]) {
-          let value = String(item.body[name] ?? '').trim().replace(/\s+/g, ' ');
-          if (!value) continue;
-          const bucket = (tally.categories[name] ??= new Map());
-          bucket.set(value, (bucket.get(value) ?? 0) + 1);
+        if (item.error) { result.unclassified++; report(row, null, item.error); continue; }
+        const tally = result.clusters[item.cluster];
+        try {
+          const outcome = chunk.add(item);
+          tally[outcome]++;
+          if (item.cluster === 'transactions') for (const name of Object.keys(item.body.data_tambahan)) kept.add(name);
+          if (outcome !== 'inserted') continue;
+          const typeColumn = TYPE_COLUMN[item.cluster]?.[1];
+          const type = typeColumn && item.body[typeColumn];
+          if (type && !known[item.cluster].has(typeKey(type))) { // a new type: later rows of this import join it
+            known[item.cluster].set(typeKey(type), type);
+            result.newTypes[item.cluster].push(type);
+            newTypes = true;
+          }
+          for (const name of CATEGORIES[item.cluster]) {
+            const value = String(item.body[name] ?? '').trim().replace(/\s+/g, ' ');
+            if (!value) continue;
+            const bucket = (tally.categories[name] ??= new Map());
+            bucket.set(value, (bucket.get(value) ?? 0) + 1);
+          }
+        } catch (err) {
+          if (!(err instanceof HttpError)) throw err; // unexpected: abort the whole import
+          tally.failed++;
+          report(row, item.cluster, Array.isArray(err.details) ? err.details.join('; ') : err.message);
         }
-      } catch (err) {
-        if (!(err instanceof HttpError)) throw err; // unexpected: abort the whole import
-        tally.failed++;
-        report(row, item.cluster, Array.isArray(err.details) ? err.details.join('; ') : err.message);
       }
+      await chunk.write();
     }
-    while (open.length) open.shift().exec(commit ? 'COMMIT' : 'ROLLBACK');
-  } finally {
-    for (const db of open) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } }
-  }
+    if (!commit) throw ROLLBACK;
+  };
+  try { await transaction(importAll, { ledger: true }); }
+  catch (err) { if (err !== ROLLBACK) throw err; }
 
   result.extraColumns = [...kept];
   result.ignoredColumns = [...columns].filter((c) => !fieldForColumn(c) && !kept.has(extraColumnName(c)));

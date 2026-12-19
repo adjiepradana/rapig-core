@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Memindahkan data rapig-core dari /app/data (hilang tiap restart) ke volume permanen /data.
+# Hanya untuk instalasi versi SQLite (sebelum PostgreSQL). Data di /data dipindahkan ke PostgreSQL otomatis
+# saat versi baru start pertama; skrip ini memastikan datanya sudah ada di /data.
 # Jalankan SEBELUM men-deploy image atau manifest baru: restart pod menghapus /app/data.
 #
 #   scripts/pindah-data.sh <namespace> cek               hanya membaca: isi kedua folder
@@ -11,7 +13,7 @@ NS=${1:-}
 MODE=${2:-}
 REPLACE=${3:-}
 if [[ -z $NS || ! $MODE =~ ^(cek|pindah)$ || ! $REPLACE =~ ^(--ganti)?$ ]]; then
-  sed -n '2,8p' "$0"; exit 2
+  sed -n '2,10p' "$0"; exit 2
 fi
 SRC=${SRC:-/app/data}
 DST=${DST:-/data}

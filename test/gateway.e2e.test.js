@@ -8,6 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac, createHash, randomBytes } from 'node:crypto';
 
+import { createTestDatabase } from './pg.js';
+
+const database = await createTestDatabase();
 const root = new URL('..', import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), 're-e2e-'));
 const cfg = join(dir, 'config');
@@ -25,7 +28,7 @@ before(async () => {
   proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'main.js'], {
     cwd: root,
     env: {
-      ...process.env, RAPIG_DATA_DIR: dir, RAPIG_CONFIG_DIR: cfg, GATEWAY_PORT: String(GW_PORT),
+      ...process.env, DATABASE_URL: database.url, RAPIG_DATA_DIR: dir, RAPIG_CONFIG_DIR: cfg, GATEWAY_PORT: String(GW_PORT),
       DASHBOARD_PORT: String(GW_PORT + 1000), CLUSTER_PORT: String(GW_PORT + 2000), RAPIG_TRUST_PROXY: '1',
       ADMIN_PASSWORD: 'e2e-Password-123',
     },
@@ -40,6 +43,7 @@ before(async () => {
 });
 after(async () => {
   if (proc && proc.exitCode === null) { proc.kill('SIGTERM'); await new Promise((r) => proc.once('exit', r)); }
+  await database.drop();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -189,7 +193,7 @@ test('data clearing: needs the admin password and the typed confirmation, keeps 
   assert.equal(done.status, 200);
   const out = await done.json();
   assert.ok(out.deleted.transaction_users >= 1 && out.backup);
-  assert.ok(existsSync(join(out.backup, 'transactions.db')), 'a backup copy was written first');
+  assert.ok(existsSync(join(out.backup, 'rapig.db')), 'a backup copy was written first');
 
   assert.equal((await (await signed('GET', '/api/nasabah', undefined, k)).json()).total, 0);
   const stats = await (await signed('GET', '/api/transactions/stats', undefined, k)).json();
@@ -203,4 +207,46 @@ test('data clearing: needs the admin password and the typed confirmation, keeps 
   assert.equal((await verify.json()).valid, true);
   const audit = await fetch(`${G}/api/transactions/audit?limit=50`, { headers: { authorization: `Bearer ${jwt}`, 'x-timestamp': String(Date.now()), 'x-nonce': randomBytes(16).toString('base64url') } });
   assert.ok((await audit.json()).data.some((r) => r.action === 'DATA_CLEAR'));
+});
+
+test('menu Karyawan lists frontoffice and backoffice together, only through the dashboard', async () => {
+  const D = `http://127.0.0.1:${GW_PORT + 1000}`;
+  assert.equal((await fetch(`${D}/api/karyawan/employees`)).status, 401);
+  const login = await fetch(`${D}/api/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'rapig-core-dashboard' },
+    body: JSON.stringify({ username: 'admin', password: 'e2e-Password-123' }),
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const dash = async (method, path, body) => {
+    const r = await fetch(D + path, {
+      method, headers: { cookie, 'content-type': 'application/json', 'x-requested-with': 'rapig-core-dashboard' }, body: body && JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  const fo = await dash('POST', '/api/data/frontoffice/employees', {
+    nip: 'KR-1', nama_lengkap: 'Zzkr Andi', jenis_pekerjaan: 'Kasir', sub_divisi: 'Divisi Uji', cabang_toko: 'Toko Uji', provinsi: 'Bali', kota: 'Denpasar', kecamatan: 'Kuta',
+  });
+  assert.equal(fo.status, 201);
+  assert.equal((await dash('POST', '/api/data/backoffice/employees', {
+    nip: 'KR-2', nama_lengkap: 'zzkr budi', divisi: 'Divisi Uji', asal_kota_kabupaten: 'Depok', data_sensitif: { nik: '3201' },
+  })).status, 201);
+
+  const all = (await dash('GET', '/api/karyawan/employees?q=zzkr')).body;
+  assert.deepEqual(all.data.map((r) => [r.nip, r.klaster, r.divisi]), [['KR-1', 'frontoffice', 'Divisi Uji'], ['KR-2', 'backoffice', 'Divisi Uji']]);
+  assert.ok(all.data[1].has_data_sensitif && !JSON.stringify(all).includes('3201') && !JSON.stringify(all).includes('data_sensitif_enc'));
+  assert.ok(all.options.divisi.includes('Divisi Uji'));
+  // one page spans both databases
+  const page2 = (await dash('GET', '/api/karyawan/employees?q=zzkr&limit=1&offset=1')).body;
+  assert.deepEqual([page2.total, page2.data[0].nip], [2, 'KR-2']);
+  assert.equal((await dash('GET', '/api/karyawan/employees?q=zzkr&include_sensitive=1')).body.data[1].data_sensitif.nik, '3201');
+
+  const stats = (await dash('GET', '/api/karyawan/stats?group_by=divisi&divisi=Divisi%20Uji')).body.data;
+  assert.deepEqual(stats, [{ key: 'Divisi Uji', total: 2, frontoffice: 1, backoffice: 1 }]);
+  assert.equal((await dash('GET', '/api/karyawan/stats?group_by=id')).status, 400);
+
+  assert.equal((await dash('DELETE', `/api/data/frontoffice/employees/${fo.body.data.id}`)).status, 200);
+  assert.deepEqual((await dash('GET', '/api/karyawan/employees?q=zzkr&status_aktif=0')).body.data.map((r) => r.nip), ['KR-1']);
+  assert.equal((await dash('GET', '/api/karyawan/employees?q=zzkr&status_aktif=1')).body.total, 0);
+
+  assert.equal((await fetch(`${G}/api/karyawan/employees`)).status, 404);
 });

@@ -1,3 +1,4 @@
+node_modules/
 # Databases, secrets, passwords and backups never leave this machine
 data/*
 !data/.gitkeep

@@ -7,7 +7,7 @@ import http from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getDb } from '../clusters/dbManager.js';
+import { all, get, run, isBadInput, isUnavailable, isUniqueViolation } from '../clusters/dbManager.js';
 import { getSecrets } from '../shared/secrets.js';
 import { MAX_IMPORT_BYTES } from '../shared/limits.js';
 import { signJwt, verifyJwt } from '../shared/jwt.js';
@@ -89,8 +89,11 @@ setInterval(async () => {
 }, 5000).unref();
 setInterval(() => { for (const res of sseClients) res.write(': ping\n\n'); }, 15000).unref();
 // A live stream must not outlive its session.
-setInterval(() => {
-  for (const res of sseClients) if (!sessionAlive(res.session)) { sseClients.delete(res); res.end(); }
+setInterval(async () => {
+  for (const res of [...sseClients]) {
+    const alive = await sessionAlive(res.session).catch(() => true); // database hiccup: check again next round
+    if (!alive) { sseClients.delete(res); res.end(); }
+  }
 }, 2000).unref();
 
 /* ------------------------------------------------------------------ helpers */
@@ -147,13 +150,12 @@ function parseCookies(header = '') {
   return out;
 }
 
-function session(req) {
+async function session(req) {
   const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   if (!token) return null;
-  try {
-    const p = verifyJwt(token, secrets.jwtSecret, { issuer: ISSUER });
-    return p.role === 'admin' && sessionAlive(p) ? p : null;
-  } catch { return null; }
+  let p;
+  try { p = verifyJwt(token, secrets.jwtSecret, { issuer: ISSUER }); } catch { return null; }
+  return p.role === 'admin' && await sessionAlive(p) ? p : null;
 }
 
 const clientIp = (req) => resolveIp(req, proxyTrusted(false));
@@ -169,7 +171,7 @@ async function importBuffer(req, user, buffer, { commit, mapping, source }) {
   const out = await clusterFetch('POST', `/internal/import?${params}`, { raw: buffer, actor: user.sub, timeoutMs: 300_000 }); // 100 MB takes minutes
   if (commit) {
     const counts = Object.fromEntries(Object.entries(out.clusters).map(([k, v]) => [k, { inserted: v.inserted, updated: v.updated, skipped: v.skipped, failed: v.failed }]));
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_IMPORT', detail: {
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_IMPORT', detail: {
       file: source, sha256: createHash('sha256').update(buffer).digest('hex'), rows: out.totalRows, unclassified: out.unclassified, counts,
     } });
   }
@@ -186,7 +188,7 @@ async function api(req, res, path, query, user) {
   if (a === 'me' && M === 'GET') return sendJson(res, 200, { username: user.sub, role: user.role, exp: user.exp });
 
   if (a === 'logout' && M === 'POST') {
-    revokeSession(user);
+    await revokeSession(user);
     return sendJson(res, 200, { ok: true }, { 'set-cookie': cookie('', 0) });
   }
 
@@ -194,12 +196,12 @@ async function api(req, res, path, query, user) {
   if (a === 'password' && M === 'POST') {
     if (!loginLimiter.hit(`password:${clientIp(req)}`, { windowMs: 60_000, max: 10 }).allowed) throw new ApiError(429, 'terlalu banyak percobaan, tunggu semenit');
     const { username, current, password } = await readJson(req, 4096);
-    const me = getDb('control').prepare('SELECT password_hash FROM admin_users WHERE username = ?').get(user.sub);
+    const me = await get('SELECT password_hash FROM admin_users WHERE lower(username) = lower(?)', [user.sub]);
     if (!verifyPassword(String(current ?? ''), me?.password_hash)) throw new ApiError(403, 'password Anda saat ini salah');
     const target = String(username || user.sub);
-    try { if (!setPassword(target, password)) throw new ApiError(404, 'user not found'); }
-    catch (err) { throw err instanceof ApiError ? err : new ApiError(422, err.message); }
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'PASSWORD_CHANGE', detail: { username: target } });
+    try { if (!await setPassword(target, password)) throw new ApiError(404, 'user not found'); }
+    catch (err) { throw err instanceof ApiError || err.code ? err : new ApiError(422, err.message); }
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'PASSWORD_CHANGE', detail: { username: target } });
     const own = target.toLowerCase() === user.sub.toLowerCase();
     return sendJson(res, 200, { ok: true, signedOut: own }, own ? { 'set-cookie': cookie('', 0) } : {});
   }
@@ -228,7 +230,7 @@ async function api(req, res, path, query, user) {
       let saved;
       try { saved = savePolicies(body); } catch (err) { throw new ApiError(422, err.message, err.errors); }
       process.send?.({ type: 'policy:update', policies: saved }); // master relays to the Gateway
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'POLICY_UPDATE', detail: { version: saved.version } });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'POLICY_UPDATE', detail: { version: saved.version } });
       broadcast('policy', { version: saved.version, source: 'dashboard', savedBy: user.sub });
       return sendJson(res, 200, saved);
     }
@@ -245,46 +247,48 @@ async function api(req, res, path, query, user) {
       if (v) { where.push(`${col} = ?`); params.push(v); }
     }
     if (query.get('errors') === '1') where.push('status >= 400');
-    const rows = getDb('control').prepare(
+    const rows = await all(
       `SELECT * FROM audit_logs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`,
-    ).all(...params, limit);
+      [...params, limit],
+    );
     return sendJson(res, 200, { data: rows });
   }
 
   if (a === 'keys') {
-    if (!b && M === 'GET') return sendJson(res, 200, { data: listApiKeys() });
+    if (!b && M === 'GET') return sendJson(res, 200, { data: await listApiKeys() });
     if (!b && M === 'POST') {
       const body = await readJson(req);
       let created;
-      try { created = createApiKey({ label: body.label, cabangToko: body.cabang_toko, scopes: body.scopes }); }
-      catch (err) { throw new ApiError(422, err.message); }
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_CREATE', detail: { keyId: created.keyId, cabang: created.cabangToko, scopes: created.scopes } });
+      try { created = await createApiKey({ label: body.label, cabangToko: body.cabang_toko, scopes: body.scopes }); }
+      catch (err) { throw err.code ? err : new ApiError(422, err.message); }
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_CREATE', detail: { keyId: created.keyId, cabang: created.cabangToko, scopes: created.scopes } });
       return sendJson(res, 201, { ...created, notice: 'Store apiKey and hmacSecret now — they are never shown again.' });
     }
     if (b && c === 'revoke' && M === 'POST') {
-      const ok = revokeApiKey(Number(b));
+      const ok = await revokeApiKey(Number(b));
       if (!ok) throw new ApiError(404, 'key not found or already revoked');
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_REVOKE', detail: { id: Number(b) } });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_REVOKE', detail: { id: Number(b) } });
       return sendJson(res, 200, { ok: true });
     }
   }
 
   if (a === 'users') {
-    if (!b && M === 'GET') return sendJson(res, 200, { data: listUsers() });
+    if (!b && M === 'GET') return sendJson(res, 200, { data: await listUsers() });
     if (!b && M === 'POST') {
       const body = await readJson(req);
       let created;
-      try { created = createUser(body); } catch (err) {
-        throw new ApiError(/UNIQUE/.test(err.message) ? 409 : 422, /UNIQUE/.test(err.message) ? 'username already exists' : err.message);
+      try { created = await createUser(body); } catch (err) {
+        if (isUniqueViolation(err)) throw new ApiError(409, 'username already exists');
+        throw err.code ? err : new ApiError(422, err.message); // .code: a database error, not bad input
       }
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'USER_CREATE', detail: { username: created.username, role: created.role } });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'USER_CREATE', detail: { username: created.username, role: created.role } });
       return sendJson(res, 201, created);
     }
     if (b && (c === 'disable' || c === 'enable') && M === 'POST') {
-      const self = getDb('control').prepare('SELECT id FROM admin_users WHERE username = ?').get(user.sub);
+      const self = await get('SELECT id FROM admin_users WHERE lower(username) = lower(?)', [user.sub]);
       if (c === 'disable' && Number(b) === self.id) throw new ApiError(422, 'tidak bisa menonaktifkan akun yang sedang dipakai');
-      if (!setUserDisabled(Number(b), c === 'disable')) throw new ApiError(404, 'user not found');
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: `USER_${c.toUpperCase()}`, detail: { id: Number(b) } });
+      if (!await setUserDisabled(Number(b), c === 'disable')) throw new ApiError(404, 'user not found');
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: `USER_${c.toUpperCase()}`, detail: { id: Number(b) } });
       return sendJson(res, 200, { ok: true });
     }
   }
@@ -301,17 +305,17 @@ async function api(req, res, path, query, user) {
     const body = await readJson(req, 4096);
     if (!CLEAR_DATASETS.includes(body.dataset)) throw new ApiError(422, `dataset harus salah satu dari ${CLEAR_DATASETS.join(', ')}`);
     if (!loginLimiter.hit(`clear:${user.sub}`, { windowMs: 60_000, max: 5 }).allowed) throw new ApiError(429, 'terlalu banyak percobaan, tunggu semenit');
-    const me = getDb('control').prepare('SELECT password_hash FROM admin_users WHERE username = ? AND disabled = 0').get(user.sub);
+    const me = await get('SELECT password_hash FROM admin_users WHERE lower(username) = lower(?) AND disabled = 0', [user.sub]);
     const passwordOk = await verifyPasswordAsync(String(body.password ?? ''), me?.password_hash);
     const confirmOk = body.confirm === `HAPUS ${String(body.dataset).toUpperCase()}`;
     if (!passwordOk || !confirmOk) {
-      adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR_DENIED', detail: { dataset: body.dataset, reason: passwordOk ? 'confirmation' : 'password' } });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR_DENIED', detail: { dataset: body.dataset, reason: passwordOk ? 'confirmation' : 'password' } });
       throw new ApiError(403, passwordOk ? `ketik persis "HAPUS ${String(body.dataset).toUpperCase()}" untuk mengonfirmasi` : 'password salah');
     }
     const backup = body.backup !== false;
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR_START', detail: { dataset: body.dataset, backup } });
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR_START', detail: { dataset: body.dataset, backup } });
     const out = await clusterFetch('POST', `/internal/clear?${new URLSearchParams({ dataset: body.dataset, backup: backup ? 1 : 0 })}`, { actor: user.sub, timeoutMs: 300_000 });
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR', detail: { dataset: body.dataset, deleted: out.deleted, backup: out.backup } });
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_CLEAR', detail: { dataset: body.dataset, deleted: out.deleted, backup: out.backup } });
     return sendJson(res, 200, out);
   }
 
@@ -323,7 +327,7 @@ async function api(req, res, path, query, user) {
     if (dataset === 'semua' && format === 'csv') throw new ApiError(422, 'export semua data hanya dalam format JSON');
     const out = await clusterFetch('GET', `/internal/export?${new URLSearchParams({ dataset, sensitive: sensitive ? 1 : 0 })}`, { actor: user.sub, timeoutMs: 120_000 });
     const rows = Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.length]));
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_EXPORT', detail: { dataset, format, sensitive, rows } });
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_EXPORT', detail: { dataset, format, sensitive, rows } });
     const body = format === 'json' ? JSON.stringify(out, null, 2) : toCsv(out[dataset]);
     res.writeHead(200, {
       'content-type': format === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8',
@@ -360,8 +364,13 @@ async function api(req, res, path, query, user) {
     const id = randomUUID();
     const timer = setTimeout(() => previews.delete(user.sub), 15 * 60_000).unref();
     previews.set(user.sub, { id, timer, buffer: pulled.buffer, map, source: pulled.source });
-    adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_PULL', detail: { source: pulled.source, pages: pulled.pages, rows: out.totalRows } });
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_PULL', detail: { source: pulled.source, pages: pulled.pages, rows: out.totalRows } });
     return sendJson(res, 200, { ...out, previewId: id, pages: pulled.pages });
+  }
+
+  // Menu Karyawan: frontoffice + backoffice in one read-only list; writes use /api/data/{cluster} below
+  if (a === 'karyawan' && M === 'GET' && ['employees', 'stats'].includes(b) && seg.length === 2) {
+    return sendJson(res, 200, await clusterFetch('GET', `/internal/karyawan/${b}${query.size ? '?' + query : ''}`, { actor: user.sub }));
   }
 
   // Data browser: /api/data/{cluster}/... -> cluster service (as admin, audited by the cluster)
@@ -369,7 +378,7 @@ async function api(req, res, path, query, user) {
     const rest = seg.slice(2).map(encodeURIComponent).join('/');
     const body = ['POST', 'PUT', 'PATCH'].includes(M) ? await readJson(req) : undefined;
     const out = await clusterFetch(M, `/${b}/${rest}${query.size ? '?' + query : ''}`, { body, actor: user.sub });
-    if (M !== 'GET') adminAudit({ actor: user.sub, ip: clientIp(req), action: `DATA_${M}`, detail: { cluster: b, path: rest } });
+    if (M !== 'GET') await adminAudit({ actor: user.sub, ip: clientIp(req), action: `DATA_${M}`, detail: { cluster: b, path: rest } });
     return sendJson(res, M === 'POST' ? 201 : 200, out);
   }
 
@@ -405,27 +414,30 @@ async function handle(req, res) {
         throw new ApiError(429, 'too many login attempts, wait a minute');
       }
       const row = typeof username === 'string'
-        ? getDb('control').prepare('SELECT * FROM admin_users WHERE username = ? AND disabled = 0').get(username) : undefined;
+        ? await get('SELECT * FROM admin_users WHERE lower(username) = lower(?) AND disabled = 0', [username]) : undefined;
       const ok = await verifyPasswordAsync(String(password ?? ''), row?.password_hash);
       if (!row || !ok || row.role !== 'admin') {
-        getDb('control').prepare(`INSERT INTO audit_logs (category, actor, actor_type, ip, method, path, status, detail)
-                                  VALUES ('auth', ?, 'dashboard', ?, 'POST', '/api/login', 401, 'login failed')`).run(String(username ?? ''), ip);
+        await run(`INSERT INTO audit_logs (category, actor, actor_type, ip, method, path, status, detail)
+                   VALUES ('auth', ?, 'dashboard', ?, 'POST', '/api/login', 401, 'login failed')`, [String(username ?? ''), ip]);
         throw new ApiError(401, 'invalid credentials');
       }
-      getDb('control').prepare('UPDATE admin_users SET last_login_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
-      adminAudit({ actor: row.username, ip, action: 'LOGIN' });
+      await run('UPDATE admin_users SET last_login_at = ? WHERE id = ?', [new Date().toISOString(), row.id]);
+      await adminAudit({ actor: row.username, ip, action: 'LOGIN' });
       const token = signJwt({ iss: ISSUER, sub: row.username, sv: row.session_version, role: row.role }, secrets.jwtSecret, { expiresInSec: SESSION_TTL });
       return sendJson(res, 200, { username: row.username, role: row.role }, { 'set-cookie': cookie(token, SESSION_TTL) });
     }
 
-    const user = session(req);
+    const user = await session(req);
     if (!user) throw new ApiError(401, 'login required');
+    if (req.destroyed) return; // client gone during the lookup
     await api(req, res, path, query, user);
   } catch (err) {
     if (res.headersSent) { res.destroy(); return; }
     if (err instanceof ApiError) return sendJson(res, err.status, { error: err.message, details: err.details });
     if (err?.name === 'TimeoutError') return sendJson(res, 504, { error: 'cluster service timeout' });
     if (err?.cause?.code === 'ECONNREFUSED') return sendJson(res, 502, { error: 'cluster service unavailable' });
+    if (isBadInput(err)) return sendJson(res, 422, { error: 'nilai tidak valid' });
+    if (isUnavailable(err)) return sendJson(res, 503, { error: 'database tidak tersedia, coba lagi' });
     console.error('[dashboard] error:', err);
     sendJson(res, 500, { error: 'internal error' });
   }

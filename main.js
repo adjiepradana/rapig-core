@@ -14,7 +14,7 @@ import { loadPolicies } from './shared/policies.js';
 
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22 || (major === 22 && minor < 13)) {
-  console.error(`Node.js >= 22.13 required (node:sqlite without flags). Current: ${process.versions.node}`);
+  console.error(`Node.js >= 22.13 required (node:sqlite without flags, for imports and backups). Current: ${process.versions.node}`);
   process.exit(1);
 }
 
@@ -31,14 +31,26 @@ if (!existsSync(POLICIES_PATH)) {
 }
 loadPolicies(); // fail fast on a broken policies.json
 
-const { initAll, getDb, closeAll } = await import('./clusters/dbManager.js');
+const { initDb, get, closeDb } = await import('./clusters/dbManager.js');
+const { hasOldDatabases, migrateOldDatabases } = await import('./clusters/sqliteStore.js');
 const { createUser, createApiKey } = await import('./shared/controlStore.js');
-initAll();
+const isFirstRun = async () => (await get('SELECT COUNT(*) AS n FROM admin_users')).n === 0;
+try {
+  await initDb();
+  // Earlier versions kept four SQLite files in the data directory.
+  if (await isFirstRun() && hasOldDatabases(DATA_DIR)) {
+    console.log(`[main] database PostgreSQL masih kosong; memindahkan data SQLite dari ${DATA_DIR} …`);
+    console.log('[main] selesai, berkas SQLite lama tidak diubah:', await migrateOldDatabases(DATA_DIR));
+  }
+} catch (err) {
+  console.error('[main] database tidak siap:', err.message || err.code);
+  process.exit(1);
+}
 
-if (getDb('control').prepare('SELECT COUNT(*) AS n FROM admin_users').get().n === 0) {
+if (await isFirstRun()) {
   const password = process.env.ADMIN_PASSWORD || randomBytes(12).toString('base64url');
-  createUser({ username: process.env.ADMIN_USERNAME || 'admin', password, role: 'admin' });
-  const key = createApiKey({ label: 'Demo kasir app — Raja Emas Kebayoran Baru', cabangToko: 'Raja Emas Kebayoran Baru', scopes: ['frontoffice', 'transactions'] });
+  await createUser({ username: process.env.ADMIN_USERNAME || 'admin', password, role: 'admin' });
+  const key = await createApiKey({ label: 'Demo kasir app — Raja Emas Kebayoran Baru', cabangToko: 'Raja Emas Kebayoran Baru', scopes: ['frontoffice', 'transactions'] });
   const creds = {
     note: 'Generated on first run. Move these somewhere safe and delete this file.',
     dashboard: { url: 'http://127.0.0.1:3000', username: process.env.ADMIN_USERNAME || 'admin', password },
@@ -52,10 +64,10 @@ if (getDb('control').prepare('SELECT COUNT(*) AS n FROM admin_users').get().n ==
 
 if (process.env.SEED_DEMO === '1') {
   const { seedDemoData } = await import('./clusters/seed.js');
-  const seeded = seedDemoData();
+  const seeded = await seedDemoData();
   if (Object.keys(seeded).length) console.log('[main] demo data seeded:', seeded);
 }
-closeAll(); // children open their own connections
+await closeDb(); // children open their own connections
 
 /* ------------------------------------------------------------------ process supervision */
 

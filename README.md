@@ -2,7 +2,7 @@
 
 rapig-core — Native API Gateway & Multi-Cluster DB
 
-Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan **Node.js murni tanpa dependensi** (`node:http`, `node:stream`, `node:crypto`, `node:sqlite`).
+Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan **Node.js** (`node:http`, `node:stream`, `node:crypto`) dan **PostgreSQL**. Satu-satunya dependensi adalah [`pg`](https://www.npmjs.com/package/pg), klien PostgreSQL.
 
 ## Daftar isi
 
@@ -33,10 +33,12 @@ Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan *
                   |     :9001      |   hanya bisa diakses lokal
                   +----------------+
                            |
-         +-----------------+-----------------+
-         v                 v                 v
-   frontoffice.db    backoffice.db    transactions.db
-   karyawan toko     karyawan pusat   nasabah & transaksi
+                           v
+         +-----------------------------------+
+         |     PostgreSQL (satu database)    |
+         |  karyawan semua divisi · nasabah  |
+         |  transaksi · akun, API key & log  |
+         +-----------------------------------+
 ```
 
 **Saat aplikasi lain memanggil API**
@@ -73,9 +75,9 @@ Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan *
        |
        v
   Impor --> dikelompokkan otomatis
-       |       |-- jabatan + cabang / kecamatan --> frontoffice.db
-       |       |-- divisi, atau jabatan tanpa cabang --> backoffice.db
-       |       `-- nomor telepon / jual / beli --> transactions.db
+       |       |-- jabatan + cabang / kecamatan --> karyawan (cabang toko)
+       |       |-- divisi, atau jabatan tanpa cabang --> karyawan (kantor pusat)
+       |       `-- nomor telepon / jual / beli --> nasabah & transaksi
        v
   Export --> CSV / JSON (bisa diimpor lagi bila data sensitif disertakan)
 ```
@@ -83,10 +85,13 @@ Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan *
 ## Menjalankan
 
 ```bash
-node --version   # wajib >= 22.13 (node:sqlite tanpa flag)
-npm start        # = node main.js
-npm test         # unit test (node:test)
-npm run demo     # smoke test keamanan end-to-end terhadap gateway yang sedang berjalan
+node --version             # wajib >= 22.13
+npm ci                     # memasang klien PostgreSQL
+docker compose up -d db    # PostgreSQL untuk pengembangan (lewati bila sudah punya server)
+export DATABASE_URL=postgres://rapig:rapig@127.0.0.1:5432/rapig
+npm start                  # = node main.js
+npm test                   # tes; tiap berkas membuat database sementara (TEST_DATABASE_URL bila bukan server di atas)
+npm run demo               # smoke test keamanan end-to-end terhadap gateway yang sedang berjalan
 ```
 
 Saat pertama kali dijalankan, `main.js` membuat:
@@ -103,13 +108,39 @@ Saat pertama kali dijalankan, `main.js` membuat:
 
 Env lain: `GATEWAY_PORT`, `GATEWAY_HOST` (default lokal saja; terbuka ke jaringan otomatis bila TLS aktif — jangan set `0.0.0.0` tanpa TLS kecuali di dalam VPN atau di belakang proxy HTTPS), `DASHBOARD_HOST` (default 127.0.0.1, buka hanya lewat VPN), `TLS_KEY_PATH` + `TLS_CERT_PATH` (gateway HTTPS), `DASHBOARD_SECURE_COOKIE=1`.
 
+### Database PostgreSQL
+
+Semua data ada di **satu database** yang ditunjuk `DATABASE_URL`. Diuji dengan PostgreSQL 17. Buat database kosong beserta pemiliknya; tabel dibuat otomatis saat start pertama (`clusters/schema.js`).
+
+| Env | Arti |
+|---|---|
+| `DATABASE_URL` | **Wajib.** `postgres://user:password@host:5432/nama_db`. Simpan sebagai secret. |
+| `RAPIG_DB_POOL` | Koneksi maksimal per proses (bawaan 10). Ada tiga proses, jadi sampai 30 koneksi per instance. |
+| `RAPIG_DATA_DIR` | Tetap perlu volume permanen: berisi **kunci enkripsi** (`.secrets.json`), kebijakan, dan cadangan. Tanpa kunci ini, nomor telepon dan data sensitif di database tidak bisa dibaca. |
+
+| Tabel | Isi |
+|---|---|
+| `karyawan` | Karyawan semua divisi. Kolom `klaster`: `frontoffice` = cabang toko, `backoffice` = kantor pusat |
+| `frontoffice_employees`, `backoffice_employees` | View atas `karyawan` dengan nama kolom yang dipakai masing-masing API; bukan salinan data |
+| `transaction_users`, `gold_transactions`, `audit_trail` | Nasabah, ledger transaksi, jejak audit |
+| `rollup_users`, `rollup_ledger` | Angka ringkasan, diisi trigger |
+| `api_keys`, `admin_users`, `audit_logs`, `revoked_sessions`, `used_nonces` | Akses dan log |
+
+**Pindah dari versi SQLite.** Otomatis: bila database PostgreSQL masih kosong dan folder data berisi `control.db`, start pertama memindahkan keempat berkas lama, lengkap dengan ID, akun, API key, dan rantai audit. Pemindahan berjalan dalam satu transaksi dan jumlah baris tiap tabel dicocokkan; bila gagal, aplikasi berhenti dan tidak ada yang tersimpan setengah. Berkas lama hanya dibaca. Yang perlu dipastikan:
+
+1. Aplikasi versi lama sudah **berhenti** sebelum versi baru start. Di Kubernetes pakai strategi `Recreate`, bukan `RollingUpdate`; data yang ditulis pod lama setelah pemindahan tidak ikut.
+2. Folder data (termasuk `.secrets.json`) adalah folder yang sama dengan versi lama.
+3. Setelah isi dashboard diperiksa, simpan berkas `*.db` lama sebagai arsip. Kembali ke versi lama berarti kehilangan data yang masuk sesudah pindah.
+
+**Cadangan rutin** dibuat dengan alat PostgreSQL (`pg_dump`, atau fitur penyedia database). Simpan bersama `.secrets.json`, di tempat terpisah.
+
 ## Alur request di Gateway
 
 `IP whitelist → jam operasional → rate limit per IP → batas unggah (413) → autentikasi → RBAC klaster (403) → nonce anti-replay (409) → rate limit per identitas (429) → proxy dengan AbortSignal.timeout (504) → token bucket egress → audit log + telemetri SSE`
 
 **Hemat bandwidth:** kirim `Accept-Encoding: gzip` agar respons ≥ 1 KB dikompresi (kebanyakan HTTP client, termasuk `fetch` dan OkHttp, sudah melakukannya otomatis). Pakai juga koneksi keep-alive.
 
-**Statistik tetap cepat saat data membesar:** angka ringkasan disimpan di tabel `rollup_users` dan `rollup_ledger` (`clusters/rollups.js`) yang diperbarui otomatis oleh trigger SQLite, jadi dashboard tidak menghitung ulang seluruh ledger. Pada database lama, tabel dan index dibuat sekali saat start pertama (±2 detik per 1 juta transaksi).
+**Statistik tetap cepat saat data membesar:** angka ringkasan disimpan di tabel `rollup_users` dan `rollup_ledger` yang diperbarui otomatis oleh trigger database (`clusters/schema.js`), jadi dashboard tidak menghitung ulang seluruh ledger.
 
 ## Deployment di belakang proxy
 
@@ -308,6 +339,14 @@ Semua error berbentuk:
 
 **Kompresi.** Kirim `Accept-Encoding: gzip`; respons ≥ 1 KB dikompres. Gunakan koneksi keep-alive.
 
+## Menu Karyawan
+
+Dashboard → menu **Karyawan** menampilkan karyawan semua divisi dalam satu daftar, baik cabang toko (frontoffice) maupun kantor pusat (backoffice), lengkap dengan filter, rekap, dan formulir tambah. Datanya satu tabel, `karyawan`. Endpoint `/api/frontoffice` dan `/api/backoffice` tetap terpisah dan tidak berubah, karena hak aksesnya berbeda: API key cabang tidak boleh membuka data kantor pusat.
+
+- *Divisi* karyawan cabang diambil dari kolom `sub_divisi`; bila kosong tampil sebagai "–" dan masuk kelompok "Tidak diisi" di rekap.
+- *Kota / asal kota* berisi kota cabang untuk karyawan cabang, dan asal kota/kabupaten untuk karyawan pusat.
+- Status aktif/nonaktif hanya tercatat untuk karyawan cabang.
+
 ## Import & export database
 
 Dashboard → menu **Data**. Terima CSV/TSV, Excel `.xlsx`, JSON (array baris atau objek berisi beberapa array), NDJSON, XML, SQLite, dump SQL, dan semuanya boleh dikompres `.gz`; maks. 100 MB / 2.000.000 baris. Excel lama `.xls`, `.ods`, dan dump biner PostgreSQL belum didukung.
@@ -317,7 +356,7 @@ Dashboard → menu **Data**. Terima CSV/TSV, Excel `.xlsx`, JSON (array baris at
 - Dump SQL hanya **dibaca**, tidak pernah dijalankan: baris diambil dari `INSERT ... VALUES` dan `COPY ... FROM stdin`.
 - **Pemetaan kolom** (menu Data) mengganti nama kolom sumber, mis. `nomor_ponsel = no_telepon`; `= -` membuang kolom. Nasabah wajib punya `no_telepon`, `kota`, dan `kecamatan`.
 
-Berkas besar butuh waktu dan memori: 100 MB (±1 juta baris) memakan 2–4 menit **per langkah** (pratinjau, lalu impor) dan RAM sekitar 2 GB. **Selama itu data engine tidak melayani request lain**, jadi impor di luar jam operasional. Bila dashboard menyerah setelah 5 menit, impor tetap berjalan di belakang; cek datanya dulu sebelum mengulang (mengulang aman, data yang sudah ada dilewati).
+Berkas besar butuh waktu dan memori: pada pengujian lokal, 100 ribu baris nasabah + transaksi memakan ±14 detik **per langkah** (pratinjau, lalu impor). Selama itu data lain tetap bisa dibaca, tetapi penulisan nasabah dan transaksi ditolak dengan `503 DB_BUSY` setelah menunggu 5 detik, jadi impor berkas besar di luar jam operasional. Bila dashboard menyerah setelah 5 menit, impor tetap berjalan di belakang; cek datanya dulu sebelum mengulang (mengulang aman, data yang sudah ada dilewati).
 
 - Tiap baris diarahkan ke klaster dari kolomnya: karyawan dengan cabang/kecamatan ke frontoffice, karyawan dengan divisi atau tanpa cabang (pakai asal kota) ke backoffice, aktivitas/nomor telepon ke transaksi. Nilai jabatan dan divisi tidak dibatasi daftar tetap. Jabatan yang sudah ada di database menentukan klasternya (mis. jabatan yang sudah terdaftar di backoffice tetap ke backoffice walau barisnya punya kecamatan) dan ejaannya mengikuti yang tersimpan (`KASIR` ikut `Kasir`); jabatan yang belum dikenal dipilah dari kolomnya lalu otomatis menjadi jenis baru, yang ditampilkan di hasil impor (`newTypes`); kolom `klaster` dapat dipakai untuk menentukan tujuan secara eksplisit. Daftar kolom yang dikenali ada di halaman Upload Data.
 - **Pratinjau** menjalankan impor lalu membatalkannya (rollback), jadi tidak ada yang tersimpan sampai tombol impor ditekan.
@@ -363,10 +402,10 @@ Pengamannya berlapis:
 
 1. **Password Anda** diminta ulang, walau sudah login. Salah password → ditolak dan tercatat (`DATA_CLEAR_DENIED`). Maks. 5 percobaan per menit.
 2. **Ketik konfirmasi** persis, mis. `HAPUS NASABAH`, dan setujui dialog yang menampilkan jumlah baris yang akan hilang.
-3. **Cadangan dulu** (bawaan aktif): salinan database ditulis ke `<folder data>/cadangan/<waktu>/`, tetap terenkripsi dengan master key (mode 600). Hapus folder itu sendiri bila datanya memang harus hilang total.
+3. **Cadangan dulu** (bawaan aktif): baris yang akan dihapus disalin ke `<folder data>/cadangan/<waktu>/rapig.db` (berkas SQLite, mode 600); kolom sensitif tetap terenkripsi dengan master key, tetapi nama dan wilayah tidak. Kembalikan dengan `node scripts/pulihkan-cadangan.js <berkas>`, hanya bila data sejenis di database masih kosong. Hapus folder itu sendiri bila datanya memang harus hilang total.
 4. Hanya **admin** lewat dashboard. Gateway publik tidak punya rute penghapusan sama sekali, jadi API key dan JWT tidak bisa menghapus data.
 
-Yang **tidak** ikut terhapus: audit trail transaksi (isinya hash, bukan data pribadi; rantainya tetap valid dan mencatat `DATA_CLEAR`), akun admin, API key, dan kebijakan. Ledger tetap append-only setelahnya. Penghapusan nasabah berjalan dalam satu transaksi, jadi bila gagal semuanya dikembalikan. ID nasabah dan transaksi dimulai lagi dari 1 setelah database kosong. Pada 200 ribu nasabah dan 1 juta transaksi, penghapusan dengan cadangan memakan ±3 detik (data engine tidak melayani request lain selama itu).
+Yang **tidak** ikut terhapus: audit trail transaksi (isinya hash, bukan data pribadi; rantainya tetap valid dan mencatat `DATA_CLEAR`), akun admin, API key, dan kebijakan. Ledger tetap append-only setelahnya. Penghapusan nasabah berjalan dalam satu transaksi, jadi bila gagal semuanya dikembalikan. ID nasabah dan transaksi dimulai lagi dari 1 setelah database kosong. Selama penghapusan, penulisan data lain menunggu (maks. 5 detik, lalu `503 DB_BUSY`); membaca tetap bisa.
 
 Log dashboard mencatat `DATA_CLEAR_START`, `DATA_CLEAR`, dan jumlah baris yang dihapus.
 
@@ -504,6 +543,6 @@ ringkasan = rapig("GET", "/api/nasabah/cluster?group_by=kecamatan")   # jumlah p
 ## Keamanan data
 
 - **No. telepon nasabah** dan **data_sensitif backoffice** dienkripsi dengan AES-256-GCM. Setiap kolom punya kunci turunan HKDF sendiri. Pencarian no. telepon memakai blind index HMAC.
-- **`gold_transactions` dan `audit_trail`** bersifat append-only (ditegakkan trigger SQLite). Audit trail dirantai dengan SHA-256 dan bisa diverifikasi dari dashboard.
+- **`gold_transactions` dan `audit_trail`** bersifat append-only (ditegakkan trigger database). Audit trail dirantai dengan SHA-256 dan bisa diverifikasi dari dashboard.
 - **API key** disimpan sebagai hash SHA-256 dan dicocokkan dengan `timingSafeEqual`. Secret HMAC disimpan terenkripsi.
 - **Kebijakan** (`config/policies.json`) bisa diubah dari dashboard dan langsung diterapkan lewat IPC + `fs.watch`, tanpa restart. Perubahan bandwidth juga berlaku untuk unduhan yang sedang berjalan.

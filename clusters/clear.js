@@ -2,24 +2,27 @@
 // after the dashboard has re-checked the admin's password.
 //
 //  - "nasabah" removes customers AND their ledger rows (a transaction without its customer is meaningless).
-//    The ledger is append-only, so its delete trigger is dropped and recreated inside ONE transaction:
-//    if anything fails everything rolls back, triggers included.
+//    The ledger is append-only, so its trigger is disabled and enabled again inside ONE transaction:
+//    if anything fails everything rolls back, the trigger included.
 //  - audit_trail is never deleted. It holds hashes, not personal data, and a hash chain that can be
 //    erased proves nothing. The deletion itself is appended to it.
-//  - Optionally a copy of each database is written first (still encrypted with the master key).
-import { mkdirSync, chmodSync } from 'node:fs';
+//  - Optionally the rows are copied to a SQLite file first (private columns still encrypted with the master
+//    key). scripts/pulihkan-cadangan.js puts them back.
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { getDb } from './dbManager.js';
+import { get, run, transaction } from './dbManager.js';
+import { writeBackup } from './sqliteStore.js';
 import { DATA_DIR } from '../shared/secrets.js';
 import { HttpError } from './handlers/common.js';
 import { appendAudit } from './handlers/transactionRepo.js';
 
 export const CLEAR_DATASETS = ['frontoffice', 'backoffice', 'nasabah', 'semua'];
 
+// tables: deleted in this order; backup: { table: rows to keep a copy of }
 const PARTS = {
-  frontoffice: { db: 'frontoffice', tables: ['frontoffice_employees'] },
-  backoffice: { db: 'backoffice', tables: ['backoffice_employees'] },
-  nasabah: { db: 'transactions', tables: ['gold_transactions', 'transaction_users'] },
+  frontoffice: { tables: ['frontoffice_employees'], backup: { karyawan: "klaster = 'frontoffice'" } },
+  backoffice: { tables: ['backoffice_employees'], backup: { karyawan: "klaster = 'backoffice'" } },
+  nasabah: { tables: ['gold_transactions', 'transaction_users'], backup: { transaction_users: 'TRUE', gold_transactions: 'TRUE' } },
 };
 
 const partsFor = (dataset) => {
@@ -27,56 +30,41 @@ const partsFor = (dataset) => {
   return dataset === 'semua' ? Object.entries(PARTS) : [[dataset, PARTS[dataset]]];
 };
 
-const count = (db, table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
-
-function countsFor(parts) {
+async function countsFor(parts) {
   const out = {};
-  for (const [, { db, tables }] of parts) for (const t of tables) out[t] = count(getDb(db), t);
+  for (const [, { tables }] of parts) for (const t of tables) out[t] = (await get(`SELECT COUNT(*) AS n FROM ${t}`)).n;
   return out;
 }
 
-function backupDatabases(parts) {
+async function backupRows(parts) {
   const dir = join(DATA_DIR, 'cadangan', new Date().toISOString().replace(/[:.]/g, '-'));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  for (const [, { db }] of parts) {
-    const file = join(dir, `${db}.db`);
-    getDb(db).exec(`VACUUM INTO '${file.replaceAll("'", "''")}'`);
-    chmodSync(file, 0o600);
-  }
+  const rows = {};
+  for (const [, { backup }] of parts) for (const [t, where] of Object.entries(backup)) rows[t] = rows[t] ? `(${rows[t]} OR ${where})` : where;
+  await writeBackup(join(dir, 'rapig.db'), rows);
   return dir;
 }
 
-function wipe(name, { db, tables }, actor, requestId, before) {
-  const d = getDb(db);
-  d.exec('BEGIN IMMEDIATE');
-  try {
-    if (name === 'nasabah') {
-      const trigger = d.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_gt_no_delete'").get();
-      if (!trigger) throw new Error('append-only trigger missing; refusing to continue');
-      d.exec('DROP TRIGGER trg_gt_no_delete');
-      for (const t of tables) d.exec(`DELETE FROM ${t}`);
-      d.exec(trigger.sql); // append-only again
-      d.exec('DELETE FROM rollup_users; DELETE FROM rollup_ledger;');
-      appendAudit(d, { requestId, actor, action: 'DATA_CLEAR', entity: 'transaction_users', entityId: null, payload: { deleted: before } });
-    } else {
-      for (const t of tables) d.exec(`DELETE FROM ${t}`);
-    }
-    d.exec('COMMIT');
-  } catch (err) {
-    try { d.exec('ROLLBACK'); } catch { /* already closed */ }
-    throw err;
-  }
-  try { d.exec('PRAGMA wal_checkpoint(TRUNCATE)'); d.exec('VACUUM'); } catch { /* space is reclaimed later */ }
-}
-
 /** dryRun only counts. Returns { deleted: {table: rows}, backup: dir|null }. */
-export function clearData(dataset, { dryRun = false, backup = true, actor, requestId } = {}) {
+export async function clearData(dataset, { dryRun = false, backup = true, actor, requestId } = {}) {
   const parts = partsFor(dataset);
-  const before = countsFor(parts);
-  if (dryRun) return { dryRun: true, deleted: before, backup: null };
-  const dir = backup ? backupDatabases(parts) : null;
-  for (const [name, part] of parts) {
-    wipe(name, part, actor, requestId, Object.fromEntries(part.tables.map((t) => [t, before[t]])));
-  }
-  return { dryRun: false, deleted: before, backup: dir };
+  if (dryRun) return { dryRun: true, deleted: await countsFor(parts), backup: null };
+  // One transaction with writers locked out: the backup holds exactly the rows that are deleted.
+  return transaction(async () => {
+    await run('LOCK TABLE karyawan IN SHARE ROW EXCLUSIVE MODE');
+    const deleted = await countsFor(parts);
+    const dir = backup ? await backupRows(parts) : null;
+    for (const [name, { tables }] of parts) {
+      if (name === 'nasabah') await run('ALTER TABLE gold_transactions DISABLE TRIGGER trg_gt_append_only');
+      for (const t of tables) await run(`DELETE FROM ${t}`);
+      if (name !== 'nasabah') continue;
+      await run('ALTER TABLE gold_transactions ENABLE TRIGGER trg_gt_append_only'); // append-only again
+      await run('DELETE FROM rollup_users');
+      await run('DELETE FROM rollup_ledger');
+      await appendAudit([{
+        action: 'DATA_CLEAR', entity: 'transaction_users', entityId: null, payload: { deleted: Object.fromEntries(tables.map((t) => [t, deleted[t]])) },
+      }], { requestId, actor });
+    }
+    return { dryRun: false, deleted, backup: dir };
+  }, { ledger: true });
 }
