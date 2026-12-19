@@ -58,6 +58,41 @@ test('old SQLite databases are moved over with their ids; a failure leaves nothi
   await assert.rejects(call(bo, 'POST', 'employees', { nip: 'N2', nama_lengkap: 'X', divisi: 'IT', asal_kota_kabupaten: 'D' }), { status: 409 });
 });
 
+test('the four schemas of the first PostgreSQL release are moved over; ambiguous sources need a choice', async () => {
+  const { moveEarlierData } = await import('../clusters/firstRun.js');
+  const reset = () => run('TRUNCATE admin_users, used_nonces, karyawan');
+  const admins = async () => (await all('SELECT id, username, created_at FROM admin_users')).map((r) => ({ ...r }));
+  await moveEarlierData(dir); // not a first run: nothing happens
+  assert.equal((await admins())[0].username, 'Lama');
+
+  await reset();
+  await run('CREATE SCHEMA control');
+  await run('CREATE TABLE control.admin_users (id BIGINT, username TEXT, password_hash TEXT, role TEXT, scopes TEXT, disabled SMALLINT, session_version INTEGER, created_at TIMESTAMPTZ, last_login_at TIMESTAMPTZ)');
+  await run("INSERT INTO control.admin_users VALUES (3, 'Skema', 'x', 'admin', '[]', 0, 2, '2026-12-18 09:17:01.25+07', NULL)");
+  await run('CREATE SCHEMA frontoffice');
+  await run(`CREATE TABLE frontoffice.frontoffice_employees (id BIGINT, nip TEXT, nama_lengkap TEXT, jenis_pekerjaan TEXT, cabang_toko TEXT, perusahaan TEXT, sub_divisi TEXT,
+    kategori_jabatan TEXT, provinsi TEXT, kota TEXT, kecamatan TEXT, status_aktif SMALLINT, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ)`);
+  // the schemas hold accounts only, the SQLite files hold employees
+  await assert.rejects(moveEarlierData(dir), /RAPIG_PINDAH_DARI/);
+  process.env.RAPIG_PINDAH_DARI = 'postgres';
+  try { await moveEarlierData(dir); } finally { delete process.env.RAPIG_PINDAH_DARI; }
+  assert.deepEqual(await admins(), [{ id: 3, username: 'Skema', created_at: '2026-12-18T02:17:01.250Z' }]);
+  assert.equal(await count('karyawan'), 0);
+
+  await reset();
+  await run("INSERT INTO frontoffice.frontoffice_employees VALUES (9, 'S1', 'Sri', 'Kasir', 'Toko', '', 'Frontliner', NULL, 'P', 'K', 'C', 1, now(), now())");
+  await moveEarlierData(dir);
+  const s = (await call(fo, 'GET', 'employees/9')).data;
+  assert.deepEqual([s.jenis_pekerjaan, s.sub_divisi, s.perusahaan, s.status_aktif], ['Kasir', 'Frontliner', null, 1]);
+  assert.equal((await call(bo, 'GET', 'employees')).total, 0, 'the SQLite files are not mixed in');
+
+  await reset();
+  await run('DROP SCHEMA control, frontoffice CASCADE');
+  await moveEarlierData(dir);
+  assert.deepEqual([(await admins())[0].username, await count('karyawan')], ['Lama', 2]);
+  await call(bo, 'POST', 'employees', { nip: 'N2', nama_lengkap: 'Cici', divisi: 'IT', asal_kota_kabupaten: 'Depok' });
+});
+
 test('simultaneous writes keep the audit chain whole and register a phone number once', async () => {
   const same = await Promise.allSettled(Array.from({ length: 8 }, () => call(tx, 'POST', 'users', user('081200000001'))));
   assert.equal(same.filter((r) => r.status === 'fulfilled').length, 1);

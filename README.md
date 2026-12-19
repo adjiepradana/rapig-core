@@ -87,10 +87,13 @@ Implementasi spesifikasi *Arsitektur API Gateway & Clustering Database* dengan *
 ```bash
 node --version             # wajib >= 22.13
 npm ci                     # memasang klien PostgreSQL
-docker compose up -d db    # PostgreSQL untuk pengembangan (lewati bila sudah punya server)
-export DATABASE_URL=postgres://rapig:rapig@127.0.0.1:5432/rapig
-npm start                  # = node main.js
-npm test                   # tes; tiap berkas membuat database sementara (TEST_DATABASE_URL bila bukan server di atas)
+# berkas .env (dibaca npm start dan npm test):
+#   PGHOST=127.0.0.1
+#   PGPORT=5433
+#   PGPASSWORD=<password pilihan Anda>
+docker compose up -d       # PostgreSQL untuk pengembangan (lewati bila sudah punya server)
+npm start                  # = node main.js, dengan .env
+npm test                   # tes; tiap berkas membuat database sementara (TEST_DATABASE_URL bila memakai server lain)
 npm run demo               # smoke test keamanan end-to-end terhadap gateway yang sedang berjalan
 ```
 
@@ -110,12 +113,14 @@ Env lain: `GATEWAY_PORT`, `GATEWAY_HOST` (default lokal saja; terbuka ke jaringa
 
 ### Database PostgreSQL
 
-Semua data ada di **satu database** yang ditunjuk `DATABASE_URL`. Diuji dengan PostgreSQL 17. Buat database kosong beserta pemiliknya; tabel dibuat otomatis saat start pertama (`clusters/schema.js`).
+Semua data ada di **satu database** yang ditunjuk `DATABASE_URL` (atau variabel `PG*`). Diuji dengan PostgreSQL 17. Buat database kosong beserta pemiliknya; tabel dibuat otomatis saat start pertama (`clusters/schema.js`).
 
 | Env | Arti |
 |---|---|
-| `DATABASE_URL` | **Wajib.** `postgres://user:password@host:5432/nama_db`. Simpan sebagai secret. |
-| `RAPIG_DB_POOL` | Koneksi maksimal per proses (bawaan 10). Ada tiga proses, jadi sampai 30 koneksi per instance. |
+| `DATABASE_URL` | `postgres://user:password@host:5432/nama_db`. Simpan sebagai secret. **Wajib**, kecuali memakai variabel di baris berikut. |
+| `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` | Pengganti `DATABASE_URL`. Bawaan: port 5432, database `rapig_core`, user `rapig` |
+| `PGSSL=1`, `PGSSL_REJECT_UNAUTHORIZED=0` | Koneksi TLS; yang kedua menerima sertifikat buatan sendiri |
+| `PGPOOL_MAX` | Koneksi maksimal per proses (bawaan 10). Ada tiga proses, jadi sampai 30 koneksi per instance. |
 | `RAPIG_DATA_DIR` | Tetap perlu volume permanen: berisi **kunci enkripsi** (`.secrets.json`), kebijakan, dan cadangan. Tanpa kunci ini, nomor telepon dan data sensitif di database tidak bisa dibaca. |
 
 | Tabel | Isi |
@@ -126,11 +131,21 @@ Semua data ada di **satu database** yang ditunjuk `DATABASE_URL`. Diuji dengan P
 | `rollup_users`, `rollup_ledger` | Angka ringkasan, diisi trigger |
 | `api_keys`, `admin_users`, `audit_logs`, `revoked_sessions`, `used_nonces` | Akses dan log |
 
-**Pindah dari versi SQLite.** Otomatis: bila database PostgreSQL masih kosong dan folder data berisi `control.db`, start pertama memindahkan keempat berkas lama, lengkap dengan ID, akun, API key, dan rantai audit. Pemindahan berjalan dalam satu transaksi dan jumlah baris tiap tabel dicocokkan; bila gagal, aplikasi berhenti dan tidak ada yang tersimpan setengah. Berkas lama hanya dibaca. Yang perlu dipastikan:
+**Pindah dari versi sebelumnya.** Otomatis saat start pertama, selama tabel baru masih kosong. ID, akun, API key, dan rantai audit ikut. Semuanya dalam satu transaksi dan jumlah baris tiap tabel dicocokkan; bila gagal, aplikasi berhenti dan tidak ada yang tersimpan setengah. Data lama hanya dibaca.
+
+| Versi lama | Letak data | Dikenali dari |
+|---|---|---|
+| PostgreSQL pertama | skema `control`, `frontoffice`, `backoffice`, `transactions` di **database yang sama** (awalan `RAPIG_PG_SCHEMA_PREFIX` ikut dibaca) | tabel `control.admin_users` |
+| SQLite | `control.db` dkk. di folder data | berkas `control.db` |
+
+Bila keduanya ada, yang dipakai skema PostgreSQL. Kecuali bila skema itu hanya berisi akun dan log sedangkan SQLite berisi karyawan atau nasabah: aplikasi berhenti dan meminta Anda memilih dengan `RAPIG_PINDAH_DARI=sqlite` atau `RAPIG_PINDAH_DARI=postgres`.
+
+Yang perlu dipastikan:
 
 1. Aplikasi versi lama sudah **berhenti** sebelum versi baru start. Di Kubernetes pakai strategi `Recreate`, bukan `RollingUpdate`; data yang ditulis pod lama setelah pemindahan tidak ikut.
-2. Folder data (termasuk `.secrets.json`) adalah folder yang sama dengan versi lama.
-3. Setelah isi dashboard diperiksa, simpan berkas `*.db` lama sebagai arsip. Kembali ke versi lama berarti kehilangan data yang masuk sesudah pindah.
+2. Buat `pg_dump` dulu, dan pakai folder data (termasuk `.secrets.json`) yang sama dengan versi lama.
+3. User database harus boleh membuat tabel di skema `public`. Pemilik database otomatis boleh.
+4. Setelah isi dashboard diperiksa, arsipkan berkas `*.db` lama atau hapus keempat skema lama (`DROP SCHEMA ... CASCADE`). Kembali ke versi lama berarti kehilangan data yang masuk sesudah pindah.
 
 **Cadangan rutin** dibuat dengan alat PostgreSQL (`pg_dump`, atau fitur penyedia database). Simpan bersama `.secrets.json`, di tempat terpisah.
 

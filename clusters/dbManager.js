@@ -16,12 +16,23 @@ const LOCK_TIMEOUT_MS = 5000; // then the caller gets 503 DB_BUSY
 let pool = null;
 const current = new AsyncLocalStorage(); // the open transaction: { client, ledger }
 
+const yes = (v) => /^(1|true|yes)$/i.test(v ?? '');
+const no = (v) => /^(0|false|no)$/i.test(v ?? '');
+
+/** DATABASE_URL, or the separate PGHOST / PGPORT / PGDATABASE / PGUSER / PGPASSWORD variables. */
+function connectionConfig() {
+  const { DATABASE_URL, PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD, PGSSL, PGSSL_REJECT_UNAUTHORIZED } = process.env;
+  const ssl = yes(PGSSL) ? { ssl: { rejectUnauthorized: !no(PGSSL_REJECT_UNAUTHORIZED) } } : {};
+  if (DATABASE_URL) return { connectionString: DATABASE_URL, ...ssl };
+  if (!PGHOST && !PGPASSWORD) throw new Error('koneksi database belum diisi: set DATABASE_URL, mis. postgres://rapig:password@127.0.0.1:5432/rapig_core');
+  return { host: PGHOST || '127.0.0.1', port: Number(PGPORT || 5432), database: PGDATABASE || 'rapig_core', user: PGUSER || 'rapig', password: PGPASSWORD ?? '', ...ssl };
+}
+
 function getPool() {
   if (pool) return pool;
-  if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL belum diisi, mis. postgres://rapig:password@127.0.0.1:5432/rapig');
   pool = new pg.Pool({
-    connectionString: process.env.DATABASE_URL,
-    max: Number(process.env.RAPIG_DB_POOL || 10),
+    ...connectionConfig(),
+    max: Math.max(Number(process.env.PGPOOL_MAX) || 10, 2),
     connectionTimeoutMillis: 5000,
     application_name: `rapig-core:${process.env.RAPIG_SERVICE || 'main'}`,
   });

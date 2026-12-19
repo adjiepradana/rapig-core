@@ -31,17 +31,12 @@ if (!existsSync(POLICIES_PATH)) {
 }
 loadPolicies(); // fail fast on a broken policies.json
 
-const { initDb, get, closeDb } = await import('./clusters/dbManager.js');
-const { hasOldDatabases, migrateOldDatabases } = await import('./clusters/sqliteStore.js');
+const { initDb, closeDb } = await import('./clusters/dbManager.js');
+const { isFirstRun, moveEarlierData } = await import('./clusters/firstRun.js');
 const { createUser, createApiKey } = await import('./shared/controlStore.js');
-const isFirstRun = async () => (await get('SELECT COUNT(*) AS n FROM admin_users')).n === 0;
 try {
   await initDb();
-  // Earlier versions kept four SQLite files in the data directory.
-  if (await isFirstRun() && hasOldDatabases(DATA_DIR)) {
-    console.log(`[main] database PostgreSQL masih kosong; memindahkan data SQLite dari ${DATA_DIR} …`);
-    console.log('[main] selesai, berkas SQLite lama tidak diubah:', await migrateOldDatabases(DATA_DIR));
-  }
+  await moveEarlierData(DATA_DIR);
 } catch (err) {
   console.error('[main] database tidak siap:', err.message || err.code);
   process.exit(1);

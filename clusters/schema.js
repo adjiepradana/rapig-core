@@ -161,7 +161,7 @@ const TRANSACTIONS = `
     entity       TEXT NOT NULL,
     entity_id    BIGINT,
     payload_hash TEXT NOT NULL,
-    prev_hash    TEXT NOT NULL UNIQUE,          -- every entry has exactly one successor: the chain cannot fork
+    prev_hash    TEXT NOT NULL,
     hash         TEXT NOT NULL UNIQUE           -- sha256 chain => tamper evident
   );
 

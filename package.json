@@ -8,9 +8,9 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node main.js",
+    "start": "node --env-file-if-exists=.env main.js",
     "demo": "node scripts/demo-client.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --env-file-if-exists=.env --test test/*.test.js"
   },
   "dependencies": {
     "pg": "^8.23.1"

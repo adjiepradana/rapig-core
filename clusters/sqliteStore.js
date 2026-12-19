@@ -45,7 +45,7 @@ async function copyTable(sqlite, { from, to, map = (r) => r }) {
 }
 
 /** Explicit ids were inserted: new rows must be numbered after them. */
-async function advanceSequences() {
+export async function advanceSequences() {
   for (const t of ['api_keys', 'admin_users', 'audit_logs']) {
     await run(`SELECT setval(pg_get_serial_sequence('${t}', 'id'), (SELECT COALESCE(MAX(id), 0) + 1 FROM ${t}), false)`);
   }
@@ -55,6 +55,18 @@ async function advanceSequences() {
 }
 
 export const hasOldDatabases = (dir) => existsSync(join(dir, 'control.db'));
+
+/** Do the old files hold employees, customers or transactions (not just accounts and logs)? */
+export function oldDatabasesHoldData(dir) {
+  for (const name of ['frontoffice', 'backoffice', 'transactions']) {
+    const file = join(dir, `${name}.db`);
+    if (!existsSync(file)) continue;
+    const sqlite = new DatabaseSync(file, { readOnly: true });
+    try { if (OLD_DATABASES[name].some(({ from }) => sqlite.prepare(`SELECT 1 FROM ${from} LIMIT 1`).get())) return true; }
+    finally { sqlite.close(); }
+  }
+  return false;
+}
 
 /** Moves the old databases into an empty PostgreSQL database, all or nothing. The old files are only read. */
 export async function migrateOldDatabases(dir) {
