@@ -51,4 +51,6 @@ export const PURPOSE = Object.freeze({
   CUSTOMER_PHONE: 'transactions.no_telepon',
   CUSTOMER_EXTRA: 'transactions.data_tambahan',
   API_HMAC_SECRET: 'control.api_hmac_secret',
+  MONCS_CUSTOMER_IDENTITY: 'moncs.customer_identity',
+  MONCS_CUSTOMER_PHONE: 'moncs.customer_phone',
 });

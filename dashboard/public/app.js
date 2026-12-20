@@ -1,10 +1,10 @@
 // rapig-core Control Plane — vanilla ES modules, fetch API + EventSource. No framework.
 // All untrusted data is inserted with textContent (never innerHTML).
 
-const CLUSTERS = ['karyawan', 'transactions', 'outlets'];
-const CLUSTER_LABEL = { karyawan: 'Karyawan', transactions: 'Transaksi', outlets: 'Outlet' };
-const SERIES_VAR = { karyawan: '--series-1', transactions: '--series-3', outlets: '--series-2' };
-const SWATCH = { karyawan: 's1', transactions: 's3', outlets: 's2' };
+const CLUSTERS = ['karyawan', 'transactions', 'outlets', 'customer_services', 'monitoring_cs', 'products', 'lms'];
+const CLUSTER_LABEL = { karyawan: 'Karyawan', transactions: 'Transaksi', outlets: 'Outlet', customer_services: 'Customer Service', monitoring_cs: 'Monitoring CS', products: 'Produk', lms: 'LMS' };
+const SERIES_VAR = { karyawan: '--series-1', transactions: '--series-3', outlets: '--series-2', customer_services: '--series-4', monitoring_cs: '--series-5', products: '--series-6', lms: '--series-7' };
+const SWATCH = { karyawan: 's1', transactions: 's3', outlets: 's2', customer_services: 's4', monitoring_cs: 's5', products: 's6', lms: 's7' };
 const AKTIVITAS_LABEL = { JUAL_EMAS: 'Jual emas', BELI_EMAS: 'Beli emas', HANYA_DAFTAR: 'Hanya daftar' };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -590,7 +590,7 @@ async function sendImport(commit) {
 }
 
 const CATEGORY_LABEL = {
-  divisi: 'Divisi', jabatan: 'Jabatan', cabang_toko: 'Cabang', provinsi: 'Provinsi', province: 'Provinsi', jenis_aktivitas: 'Aktivitas',
+  divisi: 'Divisi', jabatan: 'Jabatan', cabang_toko: 'Cabang', provinsi: 'Provinsi', province: 'Provinsi', outlet_name: 'Outlet', category_name: 'Kategori', jenis_aktivitas: 'Aktivitas',
 };
 
 function renderImport(r) {
@@ -604,7 +604,7 @@ function renderImport(r) {
     + (r.newTypes.divisi.length ? ` Divisi baru: ${r.newTypes.divisi.join(', ')}.` : '')
     + (r.newTypes.jabatan.length ? ` Jabatan baru: ${r.newTypes.jabatan.join(', ')}.` : '')
     + (r.ignoredColumns.length ? ` Kolom diabaikan: ${r.ignoredColumns.join(', ')}.` : '');
-  $('#import-clusters').replaceChildren(...CLUSTERS.map((c) => {
+  $('#import-clusters').replaceChildren(...Object.keys(r.clusters).map((c) => {
     const t = r.clusters[c];
     return h('div', { class: 'card' },
       h('h3', {}, h('span', { class: `swatch ${SWATCH[c]}` }), ` ${CLUSTER_LABEL[c]}`),
@@ -764,20 +764,48 @@ async function loadNasabah() {
 
 /* ------------------------------------------------------------------ outlets */
 
+const OUTLET_SOURCE_META = {
+  linked: { label: 'Ter-link', pill: 'status-up', source: 'Ionbit + Monitoring CS', desc: 'Cabang resmi — ID cocok di kedua sistem' },
+  ionbit_only: { label: 'Hanya Ionbit', pill: 'status-warn', source: 'Ionbit saja', desc: 'Outlet toko di Ionbit yang belum tertaut ke Monitoring CS' },
+  moncs_only: { label: 'Hanya Monitoring CS', pill: 'status-warn', source: 'Monitoring CS saja', desc: 'Cabang di Monitoring CS tanpa crm_outlet_id Ionbit' },
+  non_store: { label: 'Non-toko', pill: 'status-down', source: 'Ionbit saja', desc: 'Kanal online / sistem (Shopee, TikTok, Event, App REI, Admin Sistem)' },
+  manual: { label: 'Manual', pill: '', source: 'Dashboard', desc: 'Ditambahkan manual tanpa ID sumber' },
+};
+
 const otState = { filters: {}, offset: 0, limit: 25 };
 async function loadOutlets() {
   const [list, st] = await Promise.all([
     api('GET', `/api/data/outlets?${qs({ ...otState.filters, limit: otState.limit, offset: otState.offset })}`),
     api('GET', '/api/data/outlets/stats'),
   ]);
+  const bs = st.bySource ?? {};
   $('#ot-kpis').replaceChildren(
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total outlet')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.aktif)), h('span', {}, 'Outlet aktif')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.provinsiCount)), h('span', {}, 'Provinsi')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.unmatchedCabangCount)), h('span', {}, 'Cabang belum ter-mapping')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total baris outlet')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(bs.linked ?? 0)), h('span', {}, 'Ter-link (toko resmi)')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum((bs.ionbit_only ?? 0) + (bs.moncs_only ?? 0))), h('span', {}, 'Perlu ditautkan')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(bs.non_store ?? 0)), h('span', {}, 'Non-toko / online')),
   );
+  const pickSource = (sourceType) => () => {
+    const form = $('#ot-filters');
+    form.elements.source_type.value = sourceType;
+    otState.filters = formObj(form);
+    otState.offset = 0;
+    loadOutlets().catch(fail);
+  };
+  const classRows = ['linked', 'ionbit_only', 'moncs_only', 'non_store', 'manual']
+    .filter((k) => k !== 'manual' || (bs.manual ?? 0) > 0)
+    .map((k) => ({ key: k, count: bs[k] ?? 0, ...OUTLET_SOURCE_META[k] }));
+  renderTable($('#ot-class-table'), [
+    { label: 'Klasifikasi', fmt: (r) => h('span', { class: `pill ${r.pill}` }, r.label) },
+    { label: 'Jumlah', num: true, fmt: (r) => fmtNum(r.count) },
+    { label: 'Sumber', key: 'source' },
+    { label: 'Keterangan', key: 'desc', wrap: true },
+    { label: '', fmt: (r) => (r.count ? h('button', { class: 'btn small', type: 'button', onclick: pickSource(r.key) }, otState.filters.source_type === r.key ? 'Aktif' : 'Lihat') : '–') },
+  ], classRows);
   renderTable($('#ot-table'), [
+    { label: 'Klasifikasi', fmt: (r) => { const m = OUTLET_SOURCE_META[r.source_type] ?? OUTLET_SOURCE_META.manual; return h('span', { class: `pill ${m.pill}` }, m.label); } },
     { label: 'ID CRM', key: 'external_id' },
+    { label: 'Kode', key: 'code' },
     { label: 'Nama outlet', fmt: (r) => h('button', { class: 'link', onclick: () => openOutletDetail(r.id) }, r.name) },
     { label: 'Kota', fmt: (r) => r.city?.name ?? '–' },
     { label: 'Provinsi', key: 'province' },
@@ -816,7 +844,14 @@ async function openOutletDetail(id) {
         h('div', { class: 'stat' }, h('strong', {}, fmtRpShort(tx.total_nominal)), h('span', {}, `Nominal (${tx.last_date ?? 'belum ada'})`)),
         h('div', { class: 'stat' }, h('strong', {}, fmtNum(o.karyawan_count ?? 0)), h('span', {}, `Staf aktif · ${fmtNum(tx.customers_count ?? 0)} nasabah`)),
       ),
-      h('p', { class: 'muted' }, `ID CRM: ${o.external_id ?? '–'} · Kota: ${o.city?.name ?? '–'} (${o.city?.id ?? '–'}) · Provinsi: ${o.province ?? '–'} · Telepon: ${o.phone ?? '–'} · Koordinat: ${coord}`),
+      h('p', { class: 'muted' }, `ID CRM: ${o.external_id ?? '–'} · Kode: ${o.code ?? '–'} · REI ID: ${o.rei_branch_id ?? '–'} · Counter: ${o.counter_count ?? '–'} · Kota: ${o.city?.name ?? '–'} (${o.city?.id ?? '–'}) · Provinsi: ${o.province ?? '–'} · Telepon: ${o.phone ?? '–'} · Koordinat: ${coord}`),
+      o.opening_hours || o.gold_price_per_gram || o.maps_url
+        ? h('p', { class: 'muted' },
+            `Jam buka: ${o.opening_hours ?? '–'}${o.opening_note ? ' (' + o.opening_note + ')' : ''} · Harga emas/g: ${o.gold_price_per_gram ? fmtRp(o.gold_price_per_gram) : '–'} · Sync Monitoring CS: ${fmtTime(o.moncs_synced_at)} `,
+            o.maps_url && /^https:\/\//.test(o.maps_url)
+              ? h('a', { href: o.maps_url, target: '_blank', rel: 'noopener noreferrer', class: 'link' }, 'Buka Google Maps')
+              : null)
+        : null,
       h('p', {}, o.address ?? 'Alamat belum diisi'),
       h('h3', {}, `Customer Services (Frontliner aktif: ${fmtNum(cs.length)})`),
       h('div', { class: 'table-wrap' }, csTable),
@@ -835,6 +870,431 @@ async function openOutletDetail(id) {
     );
     $('#ot-detail').hidden = false;
   } catch (err) { fail(err); }
+}
+
+/* ------------------------------------------------------------------ customer services */
+
+const csState = { filters: {}, offset: 0, limit: 25 };
+async function loadCustomerServices() {
+  const [list, st] = await Promise.all([
+    api('GET', `/api/data/customer_services?${qs({ ...csState.filters, limit: csState.limit, offset: csState.offset })}`),
+    api('GET', '/api/data/customer_services/stats'),
+  ]);
+  $('#cs-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total CS')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.aktif)), h('span', {}, 'CS aktif')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.linkedOutlet)), h('span', {}, 'Ter-link outlet')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.withoutOutlet)), h('span', {}, `Tanpa outlet (${fmtNum(st.withoutEmail)} tanpa email)`)),
+  );
+  renderTable($('#cs-table'), [
+    { label: 'ID Ionbit', key: 'external_id' },
+    { label: 'Nama', fmt: (r) => h('button', { class: 'link', onclick: () => openCustomerServiceDetail(r.id) }, r.name) },
+    { label: 'Email', key: 'email' },
+    { label: 'NIP', key: 'nip' },
+    { label: 'Outlet', fmt: (r) => r.outlet?.name ? r.outlet.name : h('span', { class: 'pill status-warn' }, 'tanpa outlet') },
+    { label: 'ID Outlet', fmt: (r) => r.outlet?.id ?? '–' },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-down'}` }, r.status_aktif ? 'aktif' : 'nonaktif') },
+  ], list.data);
+  renderPager($('#cs-pager'), list, (o) => { csState.offset = o; loadCustomerServices().catch(fail); });
+}
+
+async function openCustomerServiceDetail(id) {
+  try {
+    const { data: c } = await api('GET', `/api/data/customer_services/${id}`);
+    $('#cs-detail-title').textContent = c.name;
+    $('#cs-detail-body').replaceChildren(
+      h('p', { class: 'muted' }, `ID Ionbit: ${c.external_id ?? '–'} · MonCS Staff ID: ${c.moncs_staff_id ?? '–'} · NIP: ${c.nip ?? '–'} · Email: ${c.email ?? '–'}`),
+      h('p', { class: 'muted' }, `Outlet: ${c.outlet?.name ?? 'tanpa outlet'} (ID: ${c.outlet?.id ?? '–'}) · Karyawan ID: ${c.karyawan_id ?? '–'} · Dibuat di CRM: ${fmtTime(c.crm_created_at)}`),
+      h('div', { class: 'actions' },
+        h('button', {
+          class: 'btn small',
+          type: 'button',
+          onclick: async () => {
+            await api('PATCH', `/api/data/customer_services/${c.id}`, { status_aktif: c.status_aktif ? 0 : 1 });
+            toast(c.status_aktif ? 'CS dinonaktifkan' : 'CS diaktifkan');
+            openCustomerServiceDetail(c.id);
+            loadCustomerServices().catch(fail);
+          },
+        }, c.status_aktif ? 'Nonaktifkan' : 'Aktifkan'),
+      ),
+    );
+    $('#cs-detail').hidden = false;
+  } catch (err) { fail(err); }
+}
+
+/* ------------------------------------------------------------------ products */
+
+const prState = { filters: {}, offset: 0, limit: 25 };
+async function loadProducts() {
+  const [list, st] = await Promise.all([
+    api('GET', `/api/data/products?${qs({ ...prState.filters, limit: prState.limit, offset: prState.offset })}`),
+    api('GET', '/api/data/products/stats'),
+  ]);
+  $('#pr-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total produk')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.aktif)), h('span', {}, 'Produk aktif')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.outOfStock)), h('span', {}, 'Stok habis')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.categoryCount)), h('span', {}, 'Kategori')),
+  );
+  renderTable($('#pr-table'), [
+    { label: 'ID Ionbit', key: 'external_id' },
+    { label: 'Nama produk', fmt: (r) => h('button', { class: 'link', onclick: () => openProductDetail(r.id) }, r.name) },
+    { label: 'SKU', key: 'sku' },
+    { label: 'Kategori', fmt: (r) => r.category?.name ?? '–' },
+    { label: 'Outlet', fmt: (r) => r.outlet?.name ?? '–' },
+    { label: 'Stok', num: true, fmt: (r) => fmtNum(r.stocks) },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-down'}` }, r.status_aktif ? 'aktif' : 'nonaktif') },
+  ], list.data);
+  renderPager($('#pr-pager'), list, (o) => { prState.offset = o; loadProducts().catch(fail); });
+}
+
+async function openProductDetail(id) {
+  try {
+    const { data: p } = await api('GET', `/api/data/products/${id}`);
+    $('#pr-detail-title').textContent = p.name;
+    $('#pr-detail-body').replaceChildren(
+      h('p', { class: 'muted' }, `ID Ionbit: ${p.external_id ?? '–'} · SKU: ${p.sku ?? '–'} · Stok: ${fmtNum(p.stocks)} · Referral: ${p.referral_rate ?? '–'} · Points: ${p.points_rate ?? '–'}`),
+      h('p', { class: 'muted' }, `Kategori: ${p.category?.name ?? '–'} (${p.category?.id ?? '–'}) · Outlet: ${p.outlet?.name ?? '–'} (${p.outlet?.id ?? '–'})`),
+      h('p', {}, p.description ?? 'Tidak ada deskripsi'),
+      h('div', { class: 'actions' },
+        h('button', {
+          class: 'btn small',
+          type: 'button',
+          onclick: async () => {
+            await api('PATCH', `/api/data/products/${p.id}`, { status_aktif: p.status_aktif ? 0 : 1 });
+            toast(p.status_aktif ? 'Produk dinonaktifkan' : 'Produk diaktifkan');
+            openProductDetail(p.id);
+            loadProducts().catch(fail);
+          },
+        }, p.status_aktif ? 'Nonaktifkan' : 'Aktifkan'),
+      ),
+    );
+    $('#pr-detail').hidden = false;
+  } catch (err) { fail(err); }
+}
+
+/* ------------------------------------------------------------------ LMS */
+
+const lmsTxState = { filters: {}, offset: 0, limit: 25 };
+async function loadLmsTransactions() {
+  const res = await api('GET', `/api/data/lms/transactions?${qs({ ...lmsTxState.filters, limit: lmsTxState.limit, offset: lmsTxState.offset })}`);
+  renderTable($('#lms-tx-table'), [
+    { label: 'Nota', key: 'transaction_code' },
+    { label: 'Tanggal', key: 'date' },
+    { label: 'CS', fmt: (r) => r.customer_service?.name ?? '–' },
+    { label: 'Outlet', fmt: (r) => r.outlet?.name ?? '–' },
+    { label: 'Customer', fmt: (r) => r.customer?.name ?? '–' },
+    { label: 'HP', fmt: (r) => r.customer?.phone ?? '–' },
+    { label: 'Nominal', num: true, fmt: (r) => (r.total_transaction ? fmtRp(r.total_transaction) : '–') },
+    { label: 'App', fmt: (r) => (r.customer_download_app ? h('span', { class: 'pill status-up' }, 'ya') : h('span', { class: 'pill status-warn' }, 'tidak')) },
+    { label: 'Review', fmt: (r) => (r.customer_review_google_maps ? h('span', { class: 'pill status-up' }, 'ya') : h('span', { class: 'pill status-warn' }, 'tidak')) },
+    { label: 'Rating', num: true, fmt: (r) => r.cs_rating ?? '–' },
+  ], res.data);
+  renderPager($('#lms-tx-pager'), res, (o) => { lmsTxState.offset = o; loadLmsTransactions().catch(fail); });
+}
+
+async function loadLms() {
+  const [st, dash, lb] = await Promise.all([
+    api('GET', '/api/lms/status'),
+    api('GET', '/api/data/lms/dashboard/statistics'),
+    api('GET', '/api/data/lms/leaderboard'),
+  ]);
+  $('#lms-config-info').textContent = st.configured
+    ? `Terkonfigurasi · ${st.baseUrl} · Transaksi LMS tersimpan: ${fmtNum(st.transactionsCount)}`
+    : `IONBIT_API_KEY belum diisi di .env server (${st.baseUrl})`;
+  $('#lms-sync-btn').disabled = !st.configured;
+
+  const grid = dash?.data?.grid ?? {};
+  $('#lms-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, grid.total_transaksi?.formatted_value ?? fmtNum(st.transactionsCount)), h('span', {}, grid.total_transaksi?.formatted_nominal ?? 'Total transaksi LMS')),
+    h('div', { class: 'card stat' }, h('strong', {}, grid.rating?.formatted_value ?? '–'), h('span', {}, `Kepuasan ${grid.rating?.satisfaction_rate_pct ?? '–'}%`)),
+    h('div', { class: 'card stat' }, h('strong', {}, grid.total_app_download?.formatted_value ?? '–'), h('span', {}, `Konversi ${grid.total_app_download?.conversion_rate_pct ?? '–'}%`)),
+    h('div', { class: 'card stat' }, h('strong', {}, grid.google_review?.formatted_value ?? '–'), h('span', {}, `Konversi ${grid.google_review?.conversion_rate_pct ?? '–'}%`)),
+  );
+  renderTable($('#lms-leaderboard-table'), [
+    { label: 'Rank', key: 'rank', num: true },
+    { label: 'CS', key: 'cs_name' },
+    { label: 'Outlet', fmt: (r) => r.outlet?.name ?? '–' },
+    { label: 'Skor', fmt: (r) => h('span', { class: `pill ${r.score_badge === 'success' ? 'status-up' : r.score_badge === 'danger' ? 'status-down' : 'status-warn'}` }, r.final_score_formatted ?? r.final_score) },
+    { label: 'Total tx', num: true, fmt: (r) => fmtNum(r.metrics?.total_tx) },
+    { label: 'Download %', num: true, fmt: (r) => (r.metrics?.download_rate_pct !== undefined ? `${r.metrics.download_rate_pct}%` : '–') },
+    { label: 'Review %', num: true, fmt: (r) => (r.metrics?.review_map_rate_pct !== undefined ? `${r.metrics.review_map_rate_pct}%` : '–') },
+  ], Array.isArray(lb?.data) ? lb.data : []);
+  renderTable($('#lms-snapshots-table'), [
+    { label: 'Jenis snapshot', key: 'kind' },
+    { label: 'Periode', key: 'range_key' },
+    { label: 'Model', fmt: (r) => r.model_type || '–' },
+    { label: 'Jumlah baris', num: true, fmt: (r) => fmtNum(r.row_count) },
+    { label: 'Disinkronkan', fmt: (r) => fmtTime(r.synced_at) },
+  ], st.snapshots ?? []);
+  await loadLmsTransactions();
+}
+
+/* ------------------------------------------------------------------ monitoring CS */
+
+const mcState = { filters: {}, offset: 0, limit: 25 };
+const mgrState = { filters: {}, offset: 0, limit: 25 };
+const mvState = { filters: {}, offset: 0, limit: 25 };
+const mqcState = { filters: {}, offset: 0, limit: 25 };
+
+async function runMoncsResourceSync(resource, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('POST', '/api/moncs/sync', { resource });
+    if (resource === 'branches') {
+      toast(`Branches selesai: ${fmtNum(r.totalFetched)} ditarik (${fmtNum(r.inserted)} baru, ${fmtNum(r.updated)} diperbarui, ${fmtNum(r.linked)} ter-link)`);
+    } else if (resource === 'customers') {
+      toast(`Customers selesai: ${fmtNum(r.totalFetched)} ditarik (${fmtNum(r.inserted)} baru, ${fmtNum(r.updated)} diperbarui, ${fmtNum(r.matchedIonbit)} ter-link Ionbit)`);
+    } else {
+      toast(`${resource} selesai: ${fmtNum(r.totalFetched)} ditarik (${fmtNum(r.inserted)} baru, ${fmtNum(r.updated)} diperbarui)`);
+    }
+    await loadMoncs();
+  } catch (err) {
+    fail(err);
+    await loadMoncs().catch(() => {});
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function loadMoncsCustomers() {
+  const res = await api('GET', `/api/data/monitoring_cs/customers?${qs({ ...mcState.filters, limit: mcState.limit, offset: mcState.offset })}`);
+  renderTable($('#mc-table'), [
+    { label: 'NIK', key: 'nik' },
+    { label: 'Nama', fmt: (r) => h('button', { class: 'link', onclick: () => openMoncsCustomerDetail(r.nik_idx) }, r.name) },
+    { label: 'No. HP', key: 'phone' },
+    { label: 'Verifikasi', fmt: (r) => h('span', { class: `pill ${r.identity_verified ? 'status-up' : 'status-warn'}` }, r.identity_verified ? 'verified' : 'belum') },
+    { label: 'Kunjungan', num: true, fmt: (r) => fmtNum(r.stats?.visit_count ?? 0) },
+    { label: 'Nilai jual', num: true, fmt: (r) => fmtRpShort(r.stats?.sold_value ?? 0) },
+    { label: 'Nilai beli', num: true, fmt: (r) => fmtRpShort(r.stats?.bought_value ?? 0) },
+    { label: 'Ulasan', fmt: (r) => h('span', { class: `pill ${r.review?.google_reviewed ? 'status-up' : 'status-warn'}` }, r.review?.google_reviewed ? 'sudah' : 'belum') },
+    { label: 'Ionbit ID', fmt: (r) => (r.transaction_user_id ? `#${r.transaction_user_id}` : '–') },
+    { label: 'Terakhir', fmt: (r) => fmtTime(r.last_visit_at) },
+  ], res.data);
+  renderPager($('#mc-pager'), res, (o) => { mcState.offset = o; loadMoncsCustomers().catch(fail); });
+}
+
+async function openMoncsCustomerDetail(nikIdx) {
+  try {
+    const reveal = mcState.filters.include_sensitive === '1' ? '?include_sensitive=1' : '';
+    const { data: c } = await api('GET', `/api/data/monitoring_cs/customers/${nikIdx}${reveal}`);
+    $('#mc-detail-title').textContent = c.name;
+    const st = c.stats ?? {};
+    const cancel = c.last_cancellation && c.last_cancellation.reason_code !== 'salah_input' ? c.last_cancellation : null;
+    const branches = (c.branches_visited ?? []).map((b) => b.name || b.code).filter(Boolean).join(', ') || '–';
+    $('#mc-detail-body').replaceChildren(
+      h('div', { class: 'grid-4' },
+        h('div', { class: 'stat' }, h('strong', {}, fmtNum(st.visit_count ?? 0)), h('span', {}, 'Total kunjungan')),
+        h('div', { class: 'stat' }, h('strong', {}, fmtRpShort(st.sold_value ?? 0)), h('span', {}, `Jual ke toko (${fmtNum(st.sold_count ?? 0)}x)`)),
+        h('div', { class: 'stat' }, h('strong', {}, fmtRpShort(st.bought_value ?? 0)), h('span', {}, `Beli dari toko (${fmtNum(st.bought_count ?? 0)}x)`)),
+        h('div', { class: 'stat' }, h('strong', {}, st.average_rating ?? '–'), h('span', {}, `Rating (${fmtNum(st.rating_count ?? 0)} ulasan)`)),
+      ),
+      h('p', { class: 'muted' }, `NIK: ${c.nik ?? '–'} (${c.id_type ?? '–'}) · HP: ${c.phone ?? '–'} · Tgl lahir: ${c.birth_date ?? 'tersimpan terenkripsi'} · Sumber akuisisi: ${c.acquisition_source ?? '–'} · Ionbit ID: ${c.transaction_user_id ? '#' + c.transaction_user_id : 'belum tertaut'}`),
+      h('p', { class: 'muted' }, `Alamat: ${c.address ?? 'tersimpan terenkripsi / kosong'}`),
+      h('p', { class: 'muted' }, `Cabang pernah dikunjungi: ${branches}`),
+      cancel ? h('p', {}, `Pembatalan terakhir: ${cancel.reason ?? cancel.cancel_reason ?? cancel.reason_code ?? '–'} (${fmtTime(cancel.at)})`) : null,
+    );
+    $('#mc-detail').hidden = false;
+  } catch (err) { fail(err); }
+}
+
+async function loadMoncsReviews() {
+  const [res, st] = await Promise.all([
+    api('GET', `/api/data/monitoring_cs/google-reviews?${qs({ ...mgrState.filters, limit: mgrState.limit, offset: mgrState.offset })}`),
+    api('GET', '/api/data/monitoring_cs/google-reviews/stats'),
+  ]);
+  $('#mgr-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total data ulasan')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.sudah)), h('span', {}, 'Sudah mengulas')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.diminta)), h('span', {}, 'Diminta')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.belum)), h('span', {}, 'Belum mengulas')),
+  );
+  renderTable($('#mgr-table'), [
+    { label: 'NIK', key: 'nik' },
+    { label: 'Nama', key: 'name' },
+    { label: 'No. HP', key: 'phone' },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status === 'sudah' ? 'status-up' : r.status === 'diminta' ? 'status-warn' : 'status-down'}` }, r.status) },
+    { label: 'Sumber', fmt: (r) => r.known_from ?? '–' },
+    { label: 'Cabang', fmt: (r) => r.reviewed_visit?.branch?.name ?? r.last_branch?.name ?? '–' },
+    { label: 'Ionbit ID', fmt: (r) => (r.ionbit_customer_id ? `#${r.ionbit_customer_id}` : '–') },
+    { label: 'Bukti', fmt: (r) => (r.proof_url && /^https:\/\//.test(r.proof_url) ? h('a', { href: r.proof_url, target: '_blank', rel: 'noopener noreferrer', class: 'link' }, 'Lihat bukti') : '–') },
+    { label: 'Terakhir', fmt: (r) => fmtTime(r.reviewed_at ?? r.last_visit_at) },
+  ], res.data);
+  renderPager($('#mgr-pager'), res, (o) => { mgrState.offset = o; loadMoncsReviews().catch(fail); });
+}
+
+async function loadMoncsVisits() {
+  const [res, st] = await Promise.all([
+    api('GET', `/api/data/monitoring_cs/visits?${qs({ ...mvState.filters, limit: mvState.limit, offset: mvState.offset })}`),
+    api('GET', '/api/data/monitoring_cs/visits/stats'),
+  ]);
+  $('#mv-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, `Total kunjungan (${fmtNum(st.invalidated)} diinvalidasi)`)),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtRpShort(st.jual_total_nominal)), h('span', {}, `Jual ke toko (${fmtNum(st.jual_count)}x)`)),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtRpShort(st.beli_total_nominal)), h('span', {}, `Beli dari toko (${fmtNum(st.beli_count)}x)`)),
+    h('div', { class: 'card stat' }, h('strong', {}, `${fmtNum(st.cancelled_count)} / ${fmtNum(st.checked_count)}`), h('span', {}, 'Batal / Cek emas')),
+  );
+  renderTable($('#mv-table'), [
+    { label: 'Nota', fmt: (r) => h('button', { class: 'link', onclick: () => openMoncsVisitDetail(r.id) }, r.number ?? r.id.slice(0, 8)) },
+    { label: 'Cabang', fmt: (r) => r.branch?.code ?? r.branch?.name ?? '–' },
+    { label: 'Pelanggan', fmt: (r) => r.customer_name ?? r.customer_nik ?? '–' },
+    { label: 'Jenis', fmt: (r) => r.transaction_type ?? '–' },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.invalidation ? 'status-down' : r.outcome === 'sold' ? 'status-up' : r.outcome?.startsWith('cancelled') ? 'status-down' : 'status-warn'}` }, r.invalidation ? 'diinvalidasi' : (r.status ?? r.outcome ?? '–')) },
+    { label: 'Nota total', num: true, fmt: (r) => (r.nota_total ? fmtRp(r.nota_total) : '–') },
+    { label: 'Rating', num: true, fmt: (r) => r.rating ?? '–' },
+    { label: 'Waktu', fmt: (r) => fmtTime(r.created_at) },
+  ], res.data);
+  renderPager($('#mv-pager'), res, (o) => { mvState.offset = o; loadMoncsVisits().catch(fail); });
+  const reasons = st.topCancellationReasons ?? [];
+  $('#mv-reasons-card').hidden = !reasons.length;
+  renderBars($('#mv-reasons'), reasons.map((x) => ({ label: x.reason, value: x.count })));
+}
+
+async function openMoncsVisitDetail(id) {
+  try {
+    const { data: v } = await api('GET', `/api/data/monitoring_cs/visits/${encodeURIComponent(id)}`);
+    $('#mv-detail-title').textContent = `${v.number ?? v.id} — ${v.transaction_type_label ?? v.transaction_type ?? ''}`;
+    const safeLink = (url, label) => (url && /^https:\/\//.test(url) ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: 'link' }, label) : null);
+    const items = v.items ?? [];
+    const bars = v.purchased_bars ?? [];
+    const docs = v.documents ?? [];
+    const itemsTable = h('table');
+    renderTable(itemsTable, [
+      { label: 'No', key: 'no', num: true },
+      { label: 'Jenis', key: 'type' },
+      { label: 'Nama', key: 'name' },
+      { label: 'Bersih (g)', num: true, fmt: (i) => i.final?.net_weight_g ?? '–' },
+      { label: 'Kadar Au%', num: true, fmt: (i) => i.final?.purity_au_pct ?? '–' },
+      { label: 'Karat', num: true, fmt: (i) => i.final?.karat ?? '–' },
+      { label: 'Sumber kadar', fmt: (i) => i.final?.purity_source ?? '–' },
+      { label: 'Nilai', num: true, fmt: (i) => (i.final?.value ? fmtRp(i.final.value) : '–') },
+    ], items);
+    const barsTable = h('table');
+    renderTable(barsTable, [
+      { label: 'Jenis / Brand', key: 'gold_type' },
+      { label: 'Nama', key: 'name' },
+      { label: 'Gram', num: true, key: 'weight_g' },
+      { label: 'Serial', key: 'serial_number' },
+      { label: 'Harga', num: true, fmt: (b) => (b.price ? fmtRp(b.price) : '–') },
+    ], bars);
+    $('#mv-detail-body').replaceChildren(
+      v.invalidation ? h('p', { class: 'error' }, `DIINVALIDASI: ${v.invalidation.reason ?? '–'} (${v.invalidation.by_name ?? '–'}, ${fmtTime(v.invalidation.at)})`) : null,
+      v.cancellation ? h('p', { class: 'error' }, `BATAL (${v.cancellation.by ?? '–'}): ${v.cancellation.reason ?? v.cancel_reason ?? '–'}${v.cancellation.note ? ' — ' + v.cancellation.note : ''}`) : null,
+      h('p', { class: 'muted' }, `Cabang: ${v.branch?.name ?? '–'} · Counter: ${v.counter?.name ?? '–'} · CS: ${v.staff?.name ?? '–'} · Status: ${v.status_label ?? v.status ?? '–'} · Pembayaran: ${v.payment?.method ?? '–'}${v.payout ? ` · Payout: ${v.payout.bank} ****${v.payout.account_last4}` : ''}`),
+      h('p', { class: 'muted' }, `Nota total: ${v.nota_total ? fmtRp(v.nota_total) : '–'} · Rating: ${v.rating ?? '–'}${v.rating_comment ? ` ("${v.rating_comment}")` : ''} · Google Review: ${v.google_review?.status_label ?? v.google_review?.status ?? '–'}`),
+      h('div', { class: 'actions' },
+        safeLink(v.nota_url, 'Buka Nota'),
+        safeLink(v.check_result_url, 'Hasil Cek Emas'),
+        ...docs.map((d) => safeLink(d.url, `${d.title ?? d.kind}`)),
+      ),
+      items.length ? h('h3', {}, `Item Emas (${fmtNum(items.length)})`) : null,
+      items.length ? h('div', { class: 'table-wrap' }, itemsTable) : null,
+      bars.length ? h('h3', {}, `Logam Mulia Dibeli (${fmtNum(bars.length)})`) : null,
+      bars.length ? h('div', { class: 'table-wrap' }, barsTable) : null,
+    );
+    $('#mv-detail').hidden = false;
+  } catch (err) { fail(err); }
+}
+
+async function loadMoncsQueueCalls() {
+  const [res, st] = await Promise.all([
+    api('GET', `/api/data/monitoring_cs/queue-calls?${qs({ ...mqcState.filters, limit: mqcState.limit, offset: mqcState.offset })}`),
+    api('GET', '/api/data/monitoring_cs/queue-calls/stats'),
+  ]);
+  $('#mqc-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total panggilan')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.served)), h('span', {}, 'Dilayani (served)')),
+    h('div', { class: 'card stat' }, h('strong', {}, st.avg_wait_seconds !== null && st.avg_wait_seconds !== undefined ? `${st.avg_wait_seconds} dtk` : '–'), h('span', {}, 'Rata-rata tunggu')),
+    h('div', { class: 'card stat' }, h('strong', {}, `${fmtNum(st.cancelled)} / ${fmtNum(st.superseded)}`), h('span', {}, 'Batal / Diganti')),
+  );
+  renderTable($('#mqc-table'), [
+    { label: 'Tiket', key: 'ticket' },
+    { label: 'Cabang', fmt: (r) => r.branch?.code ?? r.branch?.name ?? '–' },
+    { label: 'Layanan', fmt: (r) => r.service ?? r.service_type ?? '–' },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status === 'served' ? 'status-up' : r.status === 'called' ? 'status-warn' : 'status-down'}` }, r.status ?? '–') },
+    { label: 'Recalls', num: true, key: 'recalls' },
+    { label: 'Tunggu (dtk)', num: true, fmt: (r) => r.call_to_service_seconds ?? '–' },
+    { label: 'CS', fmt: (r) => r.staff?.name ?? '–' },
+    { label: 'Nota', fmt: (r) => r.visit?.number ?? '–' },
+    { label: 'Dipanggil', fmt: (r) => fmtTime(r.called_at) },
+  ], res.data);
+  renderPager($('#mqc-pager'), res, (o) => { mqcState.offset = o; loadMoncsQueueCalls().catch(fail); });
+}
+
+async function loadCutoffs() {
+  const { data } = await api('GET', '/api/moncs/cutoffs');
+  renderTable($('#cutoff-table'), [
+    { label: 'CRM Outlet ID', key: 'crm_outlet_id' },
+    { label: 'Mulai Monitoring CS (UTC)', key: 'moncs_started_at' },
+    { label: 'Catatan', key: 'note' },
+    { label: 'Diperbarui', fmt: (r) => fmtTime(r.updated_at) },
+    {
+      label: '',
+      fmt: (r) => h('button', {
+        class: 'btn small danger',
+        type: 'button',
+        onclick: async () => {
+          if (!confirm(`Hapus cutoff untuk outlet ${r.crm_outlet_id}?`)) return;
+          await api('DELETE', `/api/moncs/cutoffs/${encodeURIComponent(r.crm_outlet_id)}`).catch(fail);
+          toast('Cutoff dihapus');
+          loadCutoffs().catch(fail);
+        },
+      }, 'Hapus'),
+    },
+  ], data);
+}
+
+async function loadCombinedAnalytics() {
+  const { totals, branches } = await api('GET', '/api/data/monitoring_cs/analytics/combined');
+  $('#comb-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, fmtRpShort(totals.ionbit_jual_nominal)), h('span', {}, 'Ionbit jual')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtRpShort(totals.moncs_jual_nominal)), h('span', {}, 'Monitoring CS jual')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtRpShort(totals.total_jual_nominal)), h('span', {}, `Total jual (${fmtNum(totals.total_jual_count)}x)`)),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtRpShort(totals.total_beli_nominal)), h('span', {}, `Total beli (${fmtNum(totals.total_beli_count)}x)`)),
+  );
+  renderTable($('#comb-table'), [
+    { label: 'Cabang', key: 'name' },
+    { label: 'Cutoff', fmt: (r) => (r.cutoff_at ? r.cutoff_at.slice(0, 10) : 'belum') },
+    { label: 'Ionbit jual', num: true, fmt: (r) => fmtRpShort(r.ionbit_jual_nominal) },
+    { label: 'MonCS jual', num: true, fmt: (r) => fmtRpShort(r.moncs_jual_nominal) },
+    { label: 'Total jual', num: true, fmt: (r) => fmtRpShort(r.total_jual_nominal) },
+    { label: 'Total beli', num: true, fmt: (r) => fmtRpShort(r.total_beli_nominal) },
+  ], branches);
+}
+
+async function loadMoncs() {
+  const st = await api('GET', '/api/moncs/status');
+  $('#moncs-config-info').textContent = st.configured
+    ? `Terkonfigurasi · ${st.baseUrl} · Auto-sync: ${st.syncEnabled ? 'aktif' : 'manual'}`
+    : `MONITORING_CS_API_KEY belum diisi di .env server (${st.baseUrl})`;
+  $('#moncs-sync-branches').disabled = !st.configured;
+  $('#moncs-test').disabled = !st.configured;
+  renderTable($('#moncs-status-table'), [
+    { label: 'Resource', key: 'resource' },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.last_status === 'ok' ? 'status-up' : r.last_status === 'error' ? 'status-down' : 'status-warn'}` }, r.implemented ? r.last_status : 'n/a') },
+    { label: 'Baris terakhir', num: true, fmt: (r) => fmtNum(r.last_count) },
+    { label: 'Total tersinkron', num: true, fmt: (r) => fmtNum(r.total_synced) },
+    { label: 'Next updated_since', fmt: (r) => r.next_updated_since ?? '–' },
+    { label: 'Selesai terakhir', fmt: (r) => fmtTime(r.last_finished_at) },
+    { label: 'Error terakhir', key: 'last_error', wrap: true },
+    {
+      label: 'Aksi',
+      fmt: (r) => (!r.implemented ? '–' : h('div', { class: 'actions' },
+        h('button', { class: 'btn small primary', type: 'button', disabled: !st.configured || r.running, onclick: (e) => runMoncsResourceSync(r.resource, e.target) }, 'Sync'),
+        r.next_updated_since ? h('button', {
+          class: 'btn small',
+          type: 'button',
+          onclick: async () => {
+            if (!confirm(`Reset cursor "${r.resource}"? Tarikan berikutnya akan membaca ulang dari awal (tetap aman/upsert).`)) return;
+            await api('POST', '/api/moncs/reset-cursor', { resource: r.resource }).catch(fail);
+            toast(`Cursor ${r.resource} direset`);
+            loadMoncs().catch(fail);
+          },
+        }, 'Reset') : null,
+      )),
+    },
+  ], st.resources);
+  await Promise.all([loadMoncsCustomers(), loadMoncsReviews(), loadMoncsVisits(), loadMoncsQueueCalls(), loadCutoffs(), loadCombinedAnalytics()]);
 }
 
 /* ------------------------------------------------------------------ access */
@@ -895,7 +1355,7 @@ async function loadAudit() {
 const fail = (err) => toast(err.message, true);
 const loaders = {
   overview: async () => {}, policies: () => loadPolicies(true), karyawan: loadKaryawan,
-  transactions: loadTransactions, outlets: loadOutlets, wilayah: async () => { if (latestAnalytics) renderAnalytics(latestAnalytics); else renderAnalytics(await api('GET', '/api/analytics')); },
+  transactions: loadTransactions, outlets: loadOutlets, cs: loadCustomerServices, products: loadProducts, lms: loadLms, moncs: loadMoncs, wilayah: async () => { if (latestAnalytics) renderAnalytics(latestAnalytics); else renderAnalytics(await api('GET', '/api/analytics')); },
   import: async () => { await refreshClear(); }, nasabah: loadNasabah, access: loadAccess, logs: async () => { renderLive(); await loadAudit(); },
 };
 
@@ -915,6 +1375,13 @@ function bindForms() {
   $('#ns-group').addEventListener('change', () => loadNasabah().catch(fail));
   $('#ns-import').addEventListener('click', () => showTab('import'));
   $('#ot-filters').addEventListener('submit', (e) => { e.preventDefault(); otState.filters = formObj(e.target); otState.offset = 0; loadOutlets().catch(fail); });
+  $('#ot-class-reset').addEventListener('click', () => {
+    const form = $('#ot-filters');
+    form.elements.source_type.value = '';
+    otState.filters = formObj(form);
+    otState.offset = 0;
+    loadOutlets().catch(fail);
+  });
   $('#ot-import').addEventListener('click', () => {
     $('#api-form').elements.target.value = 'outlets';
     showTab('import');
@@ -927,6 +1394,75 @@ function bindForms() {
       e.target.reset();
       toast('Outlet ditambahkan');
       await loadOutlets();
+    } catch (err) { fail(err); }
+  });
+  $('#cs-filters').addEventListener('submit', (e) => { e.preventDefault(); csState.filters = formObj(e.target); csState.offset = 0; loadCustomerServices().catch(fail); });
+  $('#cs-import').addEventListener('click', () => {
+    $('#api-form').elements.target.value = 'customer_services';
+    showTab('import');
+  });
+  $('#cs-detail-close').addEventListener('click', () => { $('#cs-detail').hidden = true; });
+  $('#cs-create').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('POST', '/api/data/customer_services', formObj(e.target));
+      e.target.reset();
+      toast('Customer Service ditambahkan');
+      await loadCustomerServices();
+    } catch (err) { fail(err); }
+  });
+  $('#pr-filters').addEventListener('submit', (e) => { e.preventDefault(); prState.filters = formObj(e.target); prState.offset = 0; loadProducts().catch(fail); });
+  $('#pr-import').addEventListener('click', () => {
+    $('#api-form').elements.target.value = 'products';
+    showTab('import');
+  });
+  $('#pr-detail-close').addEventListener('click', () => { $('#pr-detail').hidden = true; });
+  $('#pr-create').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('POST', '/api/data/products', formObj(e.target));
+      e.target.reset();
+      toast('Produk ditambahkan');
+      await loadProducts();
+    } catch (err) { fail(err); }
+  });
+  $('#lms-sync-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('#lms-sync-btn');
+    btn.disabled = true;
+    try {
+      const r = await api('POST', '/api/lms/sync', formObj(e.target));
+      toast(r.kind === 'all' ? 'Semua data LMS berhasil disinkronkan' : `LMS ${r.kind} selesai (${fmtNum(r.row_count ?? r.totalFetched ?? 0)} baris)`);
+      await loadLms();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
+  $('#lms-tx-filters').addEventListener('submit', (e) => { e.preventDefault(); lmsTxState.filters = formObj(e.target); lmsTxState.offset = 0; loadLmsTransactions().catch(fail); });
+  $('#moncs-test').addEventListener('click', async () => {
+    const out = $('#moncs-test-result');
+    out.textContent = 'Menguji koneksi…';
+    try {
+      const r = await api('GET', '/api/moncs/test');
+      out.textContent = `Terhubung! API v${r.api_version ?? '?'} · Key: ${r.key?.name ?? '–'} · All branches: ${r.scope?.all_branches ? 'ya' : 'tidak'} · Rate limit: ${r.rate_limit_per_minute ?? '?'}/mnt · Server: ${r.server_time ?? '–'}`;
+    } catch (err) {
+      out.textContent = `Gagal: ${err.message}`;
+      fail(err);
+    }
+  });
+  $('#moncs-sync-branches').addEventListener('click', (e) => runMoncsResourceSync('branches', e.target));
+  $('#mc-filters').addEventListener('submit', (e) => { e.preventDefault(); mcState.filters = formObj(e.target); mcState.offset = 0; loadMoncsCustomers().catch(fail); });
+  $('#mc-detail-close').addEventListener('click', () => { $('#mc-detail').hidden = true; });
+  $('#mgr-filters').addEventListener('submit', (e) => { e.preventDefault(); mgrState.filters = formObj(e.target); mgrState.offset = 0; loadMoncsReviews().catch(fail); });
+  $('#mv-filters').addEventListener('submit', (e) => { e.preventDefault(); mvState.filters = formObj(e.target); mvState.offset = 0; loadMoncsVisits().catch(fail); });
+  $('#mv-detail-close').addEventListener('click', () => { $('#mv-detail').hidden = true; });
+  $('#mqc-filters').addEventListener('submit', (e) => { e.preventDefault(); mqcState.filters = formObj(e.target); mqcState.offset = 0; loadMoncsQueueCalls().catch(fail); });
+  $('#cutoff-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('POST', '/api/moncs/cutoffs', formObj(e.target));
+      e.target.reset();
+      toast('Cutoff cabang disimpan');
+      await loadCutoffs();
     } catch (err) { fail(err); }
   });
   $('#nav').addEventListener('click', (e) => { const tab = e.target.closest('[data-tab]')?.dataset.tab; if (tab) showTab(tab); });

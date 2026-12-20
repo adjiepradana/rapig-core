@@ -372,6 +372,51 @@ async function api(req, res, path, query, user) {
     return sendJson(res, 200, { ...out, previewId: id, pages: pulled.pages });
   }
 
+  // Ionbit LMS archive control plane (Bagian B).
+  if (a === 'lms') {
+    if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/lms/status', { actor: user.sub }));
+    if (b === 'sync' && M === 'POST') {
+      const body = await readJson(req, 8192);
+      const out = await clusterFetch('POST', '/internal/lms/sync', { body, actor: user.sub, timeoutMs: 300_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'LMS_SYNC', detail: { kind: body.kind ?? 'all', range_date: body.range_date ?? 'this_month' } });
+      return sendJson(res, 200, out);
+    }
+  }
+
+  // Monitoring CS sync control plane (Fase 1: connection test, sync_state, /branches).
+  if (a === 'moncs') {
+    if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/moncs/status', { actor: user.sub }));
+    if (b === 'test' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/moncs/test', { actor: user.sub, timeoutMs: 20_000 }));
+    if (b === 'sync' && M === 'POST') {
+      const body = await readJson(req, 4096);
+      const resource = String(body.resource || 'branches');
+      const out = await clusterFetch('POST', '/internal/moncs/sync', { body: { resource }, actor: user.sub, timeoutMs: 300_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'MONCS_SYNC', detail: out });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'reset-cursor' && M === 'POST') {
+      const body = await readJson(req, 4096);
+      const resource = String(body.resource || '');
+      const out = await clusterFetch('POST', '/internal/moncs/reset-cursor', { body: { resource }, actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'MONCS_RESET_CURSOR', detail: out });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'cutoffs') {
+      if (!c && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/moncs/cutoffs', { actor: user.sub }));
+      if (!c && M === 'POST') {
+        const body = await readJson(req, 4096);
+        const out = await clusterFetch('POST', '/internal/moncs/cutoffs', { body, actor: user.sub });
+        await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'MONCS_CUTOFF_UPSERT', detail: body });
+        return sendJson(res, 200, out);
+      }
+      if (c && M === 'DELETE') {
+        const out = await clusterFetch('DELETE', `/internal/moncs/cutoffs/${encodeURIComponent(c)}`, { actor: user.sub });
+        await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'MONCS_CUTOFF_DELETE', detail: { crm_outlet_id: c } });
+        return sendJson(res, 200, out);
+      }
+    }
+  }
+
   // Data browser: /api/data/{cluster}/... -> cluster service (as admin, audited by the cluster)
   if (a === 'data' && CLUSTERS.includes(b)) {
     const rest = seg.slice(2).map(encodeURIComponent).join('/');

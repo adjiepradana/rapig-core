@@ -33,6 +33,28 @@ const INSERT_TYPES = {
 };
 
 const UPDATABLE_COLS = ['external_id', 'name', 'phone', 'address', 'lat', 'long', 'city_id', 'city_name', 'province', 'crm_created_at', 'status_aktif'];
+const NON_STORE_NAMES = ['shopee', 'tiktok', 'tiktok shop', 'tokopedia', 'lazada', 'event', 'app rei', 'admin sistem'];
+const NON_STORE_SET = new Set(NON_STORE_NAMES);
+const SOURCE_TYPES = ['linked', 'ionbit_only', 'moncs_only', 'non_store', 'manual'];
+
+export function classifySource(row) {
+  const hasExt = Boolean(row.external_id);
+  const hasMoncs = Boolean(row.moncs_branch_id);
+  if (hasExt && hasMoncs) return 'linked';
+  if (hasExt && !hasMoncs) {
+    return NON_STORE_SET.has(String(row.name ?? '').trim().toLowerCase()) ? 'non_store' : 'ionbit_only';
+  }
+  if (!hasExt && hasMoncs) return 'moncs_only';
+  return 'manual';
+}
+
+const SOURCE_SQL = `CASE
+  WHEN external_id IS NOT NULL AND moncs_branch_id IS NOT NULL THEN 'linked'
+  WHEN external_id IS NOT NULL AND moncs_branch_id IS NULL AND lower(trim(name)) = ANY(:non_store_names) THEN 'non_store'
+  WHEN external_id IS NOT NULL AND moncs_branch_id IS NULL THEN 'ionbit_only'
+  WHEN external_id IS NULL AND moncs_branch_id IS NOT NULL THEN 'moncs_only'
+  ELSE 'manual'
+END`;
 
 function asStr(v) {
   if (v === undefined || v === null || v === '') return undefined;
@@ -88,6 +110,17 @@ export function present(row) {
     province: row.province ?? null,
     status_aktif: row.status_aktif,
     crm_created_at: row.crm_created_at ?? null,
+    moncs_branch_id: row.moncs_branch_id ?? null,
+    rei_branch_id: row.rei_branch_id ?? null,
+    code: row.code ?? null,
+    opening_hours: row.opening_hours ?? null,
+    opening_note: row.opening_note ?? null,
+    maps_url: row.maps_url ?? null,
+    gold_price_per_gram: row.gold_price_per_gram ?? null,
+    gold_price_updated_at: row.gold_price_updated_at ?? null,
+    counter_count: row.counter_count ?? null,
+    moncs_synced_at: row.moncs_synced_at ?? null,
+    source_type: classifySource(row),
     created_at: row.created_at,
     updated_at: row.updated_at,
     ...(row.karyawan_count !== undefined ? { karyawan_count: row.karyawan_count } : {}),
@@ -193,6 +226,16 @@ function buildFilters(query, actor) {
     clauses.push('lower(o.province) = lower(:province)');
     params.province = province;
   }
+  const sourceType = (query.get('source_type') ?? '').trim();
+  if (sourceType) {
+    if (!SOURCE_TYPES.includes(sourceType)) {
+      throw new HttpError(400, 'INVALID_VALUE', `source_type must be one of ${SOURCE_TYPES.join(', ')}`);
+    }
+    const expr = SOURCE_SQL.replaceAll('external_id', 'o.external_id').replaceAll('moncs_branch_id', 'o.moncs_branch_id').replaceAll('name)', 'o.name)');
+    clauses.push(`(${expr}) = :source_type`);
+    params.source_type = sourceType;
+    params.non_store_names = NON_STORE_NAMES;
+  }
   return { where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
 }
 
@@ -289,6 +332,13 @@ async function stats(actor) {
     `SELECT COALESCE(province, 'Tidak diketahui') AS key, COUNT(*) AS total, SUM(status_aktif) AS aktif
      FROM outlets ${where} GROUP BY 1 ORDER BY total DESC, key`,
   );
+  const bySourceRows = await all(
+    `SELECT (${SOURCE_SQL}) AS key, COUNT(*) AS total
+     FROM outlets ${where} GROUP BY 1`,
+    { non_store_names: NON_STORE_NAMES },
+  );
+  const bySource = Object.fromEntries(SOURCE_TYPES.map((k) => [k, 0]));
+  for (const r of bySourceRows) bySource[r.key] = r.total;
   const krCabang = await all(
     `SELECT MIN(cabang_toko) AS cabang, COUNT(*) AS karyawan
      FROM karyawan WHERE cabang_toko IS NOT NULL GROUP BY lower(cabang_toko) ORDER BY karyawan DESC, cabang`,
@@ -297,6 +347,7 @@ async function stats(actor) {
   const unmatchedCabang = krCabang.filter((r) => !outletNames.has(r.cabang.toLowerCase()));
   return {
     ...totals,
+    bySource,
     byProvinsi,
     matchedCabangCount: krCabang.length - unmatchedCabang.length,
     unmatchedCabangCount: unmatchedCabang.length,
