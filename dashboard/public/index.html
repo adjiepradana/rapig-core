@@ -30,6 +30,7 @@
         <button data-tab="karyawan"><span class="icon" aria-hidden="true">&#xf508;</span>Karyawan</button>
         <button data-tab="transactions"><span class="icon" aria-hidden="true">&#xf51e;</span>Transaksi</button>
         <button data-tab="nasabah"><span class="icon" aria-hidden="true">&#xf0c0;</span>Nasabah</button>
+        <button data-tab="outlets"><span class="icon" aria-hidden="true">&#xf5a0;</span>Outlet</button>
         <button data-tab="wilayah"><span class="icon" aria-hidden="true">&#xf5a0;</span>Wilayah</button>
         <button data-tab="access"><span class="icon" aria-hidden="true">&#xf084;</span>Akses</button>
         <div class="nav-bottom">
@@ -52,7 +53,7 @@
           <h1>Ringkasan Live</h1>
           <span class="muted">Telemetri Gateway via SSE · <span id="sse-state" class="pill">menghubungkan…</span> · kebijakan <span id="policy-version" class="pill">v?</span></span>
         </header>
-        <div id="kpi-clusters" class="grid-2"></div>
+        <div id="kpi-clusters" class="grid-3"></div>
         <div class="grid-3 charts">
           <figure class="card chart-card" id="chart-rps"></figure>
           <figure class="card chart-card" id="chart-latency"></figure>
@@ -83,7 +84,7 @@
               <label class="check"><input name="global.trustProxy" type="checkbox"> Percayai X-Forwarded-For</label>
             </div>
           </div>
-          <div id="policy-clusters" class="grid-2"></div>
+          <div id="policy-clusters" class="grid-3"></div>
           <div class="actions">
             <button class="btn primary" type="submit">Simpan &amp; terapkan</button>
             <button class="btn" type="button" id="policy-reload">Muat ulang</button>
@@ -210,6 +211,51 @@
         <div class="card"><h3>Daftar nasabah</h3><div class="table-wrap"><table id="ns-table"></table></div><div class="pager" id="ns-pager"></div></div>
       </section>
 
+      <!-- Outlets -->
+      <section data-panel="outlets" hidden>
+        <header class="page-head"><h1>Outlet</h1><span class="muted">master outlet cabang (read-only untuk API key CRM, buka 24 jam)</span></header>
+        <div id="ot-kpis" class="grid-4"></div>
+        <form class="card filters" id="ot-filters">
+          <input name="q" placeholder="Cari nama / telepon / alamat">
+          <input name="province" placeholder="Provinsi" list="dl-provinsi">
+          <input name="city_id" type="number" min="1" placeholder="ID kota">
+          <select name="status_aktif" aria-label="Status"><option value="">Semua status</option><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
+          <button class="btn primary">Terapkan</button>
+          <button class="btn" type="button" id="ot-import">Tarik dari API</button>
+        </form>
+        <div class="card">
+          <h3>Daftar outlet</h3>
+          <div class="table-wrap"><table id="ot-table"></table></div>
+          <div class="pager" id="ot-pager"></div>
+        </div>
+        <div id="ot-detail" class="card" hidden>
+          <div class="row-between">
+            <h3 id="ot-detail-title">Detail outlet</h3>
+            <button class="btn small" type="button" id="ot-detail-close">Tutup</button>
+          </div>
+          <div id="ot-detail-body"></div>
+        </div>
+        <details class="card">
+          <summary>Tambah outlet manual</summary>
+          <form id="ot-create" class="form-grid">
+            <label>External ID (CRM) <input name="external_id" placeholder="opsional"></label>
+            <label>Nama outlet <input name="name" required></label>
+            <label>Telepon <input name="phone"></label>
+            <label>ID kota <input name="city_id" type="number" min="1"></label>
+            <label>Nama kota <input name="city_name"></label>
+            <label>Provinsi <input name="province" list="dl-provinsi"></label>
+            <label>Latitude <input name="lat" placeholder="-6.2"></label>
+            <label>Longitude <input name="long" placeholder="106.8"></label>
+            <label class="full">Alamat <input name="address"></label>
+            <div class="actions"><button class="btn primary">Simpan outlet</button></div>
+          </form>
+        </details>
+        <details class="card" id="ot-unmatched-card" hidden>
+          <summary id="ot-unmatched-summary">Cabang karyawan belum ada di master Outlet</summary>
+          <div class="table-wrap"><table id="ot-unmatched-table"></table></div>
+        </details>
+      </section>
+
       <!-- Import -->
       <section data-panel="import" hidden>
         <header class="page-head"><h1>Import &amp; Export</h1><span class="muted">import: file atau API aplikasi lain · maks. 100 MB / 2.000.000 baris · karyawan dan nasabah dipilah otomatis</span></header>
@@ -242,6 +288,12 @@
         <div class="card">
           <h3>Import dari file</h3>
           <form id="import-form" class="filters">
+            <select name="target" aria-label="Tujuan data">
+              <option value="">Otomatis (karyawan / transaksi)</option>
+              <option value="outlets">Outlet</option>
+              <option value="karyawan">Karyawan</option>
+              <option value="transactions">Nasabah &amp; transaksi</option>
+            </select>
             <input type="file" name="file" accept=".csv,.tsv,.txt,.json,.ndjson,.jsonl,.xml,.xlsx,.sql,.db,.sqlite,.sqlite3,.gz" required>
             <button class="btn primary">Pratinjau</button>
           </form>
@@ -250,14 +302,20 @@
         <div class="card">
           <h3>Tarik dari API aplikasi lain</h3>
           <form id="api-form" class="filters">
-            <input name="url" type="url" placeholder="https://aplikasi.contoh.com/api/customers" required>
-            <input name="headerName" placeholder="Nama header, mis. Authorization" autocomplete="off">
-            <input name="headerValue" type="password" placeholder="Isi header, mis. Bearer …" autocomplete="off">
-            <input name="path" placeholder="Lokasi data, mis. data.items (opsional)">
+            <select name="target" aria-label="Tujuan data">
+              <option value="">Otomatis (karyawan / transaksi)</option>
+              <option value="outlets">Outlet</option>
+              <option value="karyawan">Karyawan</option>
+              <option value="transactions">Nasabah &amp; transaksi</option>
+            </select>
+            <input name="url" type="url" placeholder="https://aplikasi.contoh.com/api/v1/outlets?per_page=200" required>
+            <input name="headerName" placeholder="Nama header, mis. X-API-Key" autocomplete="off">
+            <input name="headerValue" type="password" placeholder="Isi header, mis. api key / Bearer …" autocomplete="off">
+            <input name="path" placeholder="Lokasi data, mis. data (opsional)">
             <input name="pageParam" placeholder="Parameter halaman, mis. page (opsional)">
             <button class="btn primary">Tarik &amp; pratinjau</button>
           </form>
-          <p class="muted">Hanya GET. Token tidak disimpan. Halaman berikutnya diikuti otomatis bila API memberi tautan <code>next</code> atau pagination <code>offset</code>/<code>total</code>. Pratinjau berlaku 15 menit.</p>
+          <p class="muted">Hanya GET. Token tidak disimpan. Halaman berikutnya diikuti otomatis bila API memberi tautan <code>next</code>, <code>meta.current_page</code> / <code>meta.last_page</code>, atau pagination <code>offset</code> / <code>total</code>. Pratinjau berlaku 15 menit.</p>
         </div>
         <div class="card">
           <label>Pemetaan kolom (opsional, berlaku untuk file dan API), satu per baris: <code>kolom_sumber = kolom_tujuan</code>
@@ -267,7 +325,7 @@
         <div id="import-result" hidden>
           <p id="import-summary"></p>
           <p id="import-columns" class="muted"></p>
-          <div id="import-clusters" class="grid-2"></div>
+          <div id="import-clusters" class="grid-3"></div>
           <div class="card" id="import-errors-card"><h3>Baris bermasalah (maks. 100, tidak diimpor)</h3><div class="table-wrap"><table id="import-errors"></table></div></div>
           <div class="actions"><button class="btn primary" id="import-commit" type="button">Impor sekarang</button></div>
         </div>
@@ -277,7 +335,8 @@
           <p><strong>Transaksi</strong>: <code>nama, no_telepon, provinsi, kota, kecamatan, jenis_transaksi, gramasi, nominal, tanggal</code> (jual/beli wajib bertanggal; gramasi boleh kosong bila tidak diketahui)</p>
           <p><strong>Migrasi nasabah</strong>: <code>nama, no_telepon, kota, kecamatan</code>, opsional <code>provinsi, status_transaksi, pernah_jual, pernah_beli</code> (ya / tidak)</p>
           <p><strong>Kolom bebas nasabah</strong>: kolom lain pada baris transaksi/nasabah ikut disimpan (terenkripsi) dan tampil di menu Nasabah. Kolom pribadi (NIK, alamat, email, rekening, dan sejenisnya) hanya keluar di export dengan data sensitif.</p>
-          <p class="muted">Kolom <code>klaster</code> (karyawan / transaksi) boleh ditambahkan untuk menentukan tujuan secara eksplisit. NIP, nomor telepon, atau transaksi yang sudah ada akan dilewati.</p>
+          <p><strong>Outlet</strong> (pilih Tujuan data: <code>Outlet</code>; upsert otomatis berdasarkan <code>external_id</code> / <code>id</code>): <code>id (external_id), name (nama), phone, address, lat, long, city.id (city_id / area_id), city.name (city_name / kota), province (provinsi), created_at, status_aktif</code></p>
+          <p class="muted">Kolom <code>klaster</code> (karyawan / transaksi / outlets) boleh ditambahkan untuk menentukan tujuan secara eksplisit. NIP, nomor telepon, atau transaksi yang sudah ada akan dilewati; outlet yang sudah ada diperbarui bila isinya berubah.</p>
         </details>
       </section>
 
@@ -306,6 +365,7 @@
             <fieldset class="check-group"><legend>Cakupan data</legend>
               <label class="check"><input type="checkbox" name="scopes" value="karyawan" checked> karyawan</label>
               <label class="check"><input type="checkbox" name="scopes" value="transactions" checked> transactions</label>
+              <label class="check"><input type="checkbox" name="scopes" value="outlets"> outlets</label>
             </fieldset>
             <div class="actions"><button class="btn primary">Buat kunci</button></div>
           </form>
@@ -348,7 +408,7 @@
           <div class="row-between"><h3>Audit log</h3>
             <form id="audit-filters" class="filters-inline">
               <select name="category"><option value="">Semua kategori</option><option value="gateway">gateway</option><option value="admin">admin</option><option value="auth">auth</option></select>
-              <select name="cluster"><option value="">Semua data</option><option>karyawan</option><option>transactions</option></select>
+              <select name="cluster"><option value="">Semua data</option><option>karyawan</option><option>transactions</option><option>outlets</option></select>
               <label class="check"><input type="checkbox" name="errors" value="1"> status ≥ 400</label>
               <button class="btn">Muat</button>
             </form>

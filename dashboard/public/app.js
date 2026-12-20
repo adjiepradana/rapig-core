@@ -1,10 +1,10 @@
 // rapig-core Control Plane — vanilla ES modules, fetch API + EventSource. No framework.
 // All untrusted data is inserted with textContent (never innerHTML).
 
-const CLUSTERS = ['karyawan', 'transactions'];
-const CLUSTER_LABEL = { karyawan: 'Karyawan', transactions: 'Transaksi' };
-const SERIES_VAR = { karyawan: '--series-1', transactions: '--series-3' };
-const SWATCH = { karyawan: 's1', transactions: 's3' };
+const CLUSTERS = ['karyawan', 'transactions', 'outlets'];
+const CLUSTER_LABEL = { karyawan: 'Karyawan', transactions: 'Transaksi', outlets: 'Outlet' };
+const SERIES_VAR = { karyawan: '--series-1', transactions: '--series-3', outlets: '--series-2' };
+const SWATCH = { karyawan: 's1', transactions: 's3', outlets: 's2' };
 const AKTIVITAS_LABEL = { JUAL_EMAS: 'Jual emas', BELI_EMAS: 'Beli emas', HANYA_DAFTAR: 'Hanya daftar' };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -576,7 +576,8 @@ function readMapping() {
 
 async function sendImport(commit) {
   const map = readMapping();
-  const res = await fetch(`/api/import?${qs({ commit: commit ? 1 : 0, name: importFile.name, map: map && JSON.stringify(map) })}`, {
+  const target = $('#import-form').elements.target.value;
+  const res = await fetch(`/api/import?${qs({ commit: commit ? 1 : 0, name: importFile.name, target, map: map && JSON.stringify(map) })}`, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'x-requested-with': 'rapig-core-dashboard', 'content-type': 'application/octet-stream' },
@@ -589,7 +590,7 @@ async function sendImport(commit) {
 }
 
 const CATEGORY_LABEL = {
-  divisi: 'Divisi', jabatan: 'Jabatan', cabang_toko: 'Cabang', provinsi: 'Provinsi', jenis_aktivitas: 'Aktivitas',
+  divisi: 'Divisi', jabatan: 'Jabatan', cabang_toko: 'Cabang', provinsi: 'Provinsi', province: 'Provinsi', jenis_aktivitas: 'Aktivitas',
 };
 
 function renderImport(r) {
@@ -687,7 +688,7 @@ function bindImport() {
     try {
       const f = apiForm.elements;
       const body = isCommit ? apiPreview : {
-        url: f.url.value.trim(), path: f.path.value, pageParam: f.pageParam.value, mapping: readMapping(),
+        url: f.url.value.trim(), path: f.path.value, pageParam: f.pageParam.value, target: f.target.value, mapping: readMapping(),
         headers: f.headerName.value.trim() ? { [f.headerName.value.trim()]: f.headerValue.value } : {},
       };
       const r = await api('POST', '/api/import-api', body);
@@ -761,6 +762,81 @@ async function loadNasabah() {
   renderPager($('#ns-pager'), list, (o) => { nsState.offset = o; loadNasabah().catch(fail); });
 }
 
+/* ------------------------------------------------------------------ outlets */
+
+const otState = { filters: {}, offset: 0, limit: 25 };
+async function loadOutlets() {
+  const [list, st] = await Promise.all([
+    api('GET', `/api/data/outlets?${qs({ ...otState.filters, limit: otState.limit, offset: otState.offset })}`),
+    api('GET', '/api/data/outlets/stats'),
+  ]);
+  $('#ot-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total outlet')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.aktif)), h('span', {}, 'Outlet aktif')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.provinsiCount)), h('span', {}, 'Provinsi')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.unmatchedCabangCount)), h('span', {}, 'Cabang belum ter-mapping')),
+  );
+  renderTable($('#ot-table'), [
+    { label: 'ID CRM', key: 'external_id' },
+    { label: 'Nama outlet', fmt: (r) => h('button', { class: 'link', onclick: () => openOutletDetail(r.id) }, r.name) },
+    { label: 'Kota', fmt: (r) => r.city?.name ?? '–' },
+    { label: 'Provinsi', key: 'province' },
+    { label: 'Telepon', key: 'phone' },
+    { label: 'Koordinat', fmt: (r) => (r.lat && r.long ? `${r.lat}, ${r.long}` : '–') },
+    { label: 'Staf lokal', num: true, fmt: (r) => fmtNum(r.karyawan_count ?? 0) },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-down'}` }, r.status_aktif ? 'aktif' : 'nonaktif') },
+  ], list.data);
+  renderPager($('#ot-pager'), list, (o) => { otState.offset = o; loadOutlets().catch(fail); });
+  const unmatched = st.unmatchedCabang ?? [];
+  $('#ot-unmatched-card').hidden = !unmatched.length;
+  $('#ot-unmatched-summary').textContent = `Cabang karyawan belum ada di master Outlet (${fmtNum(unmatched.length)})`;
+  renderTable($('#ot-unmatched-table'), [
+    { label: 'Cabang (karyawan)', key: 'cabang' },
+    { label: 'Jumlah karyawan', num: true, fmt: (r) => fmtNum(r.karyawan) },
+  ], unmatched);
+}
+
+async function openOutletDetail(id) {
+  try {
+    const { data: o } = await api('GET', `/api/data/outlets/${id}`);
+    $('#ot-detail-title').textContent = o.name;
+    const coord = o.lat && o.long ? `${o.lat}, ${o.long}` : '–';
+    const tx = o.transactions_summary ?? { count: 0, total_nominal: 0, customers_count: 0, last_date: null };
+    const cs = o.customer_services ?? [];
+    const csTable = h('table');
+    renderTable(csTable, [
+      { label: 'ID', key: 'id', num: true },
+      { label: 'Nama', key: 'name' },
+      { label: 'Divisi', key: 'divisi' },
+      { label: 'Jabatan', key: 'jabatan' },
+    ], cs);
+    $('#ot-detail-body').replaceChildren(
+      h('div', { class: 'grid-3' },
+        h('div', { class: 'stat' }, h('strong', {}, fmtNum(tx.count)), h('span', {}, 'Transaksi jual/beli')),
+        h('div', { class: 'stat' }, h('strong', {}, fmtRpShort(tx.total_nominal)), h('span', {}, `Nominal (${tx.last_date ?? 'belum ada'})`)),
+        h('div', { class: 'stat' }, h('strong', {}, fmtNum(o.karyawan_count ?? 0)), h('span', {}, `Staf aktif · ${fmtNum(tx.customers_count ?? 0)} nasabah`)),
+      ),
+      h('p', { class: 'muted' }, `ID CRM: ${o.external_id ?? '–'} · Kota: ${o.city?.name ?? '–'} (${o.city?.id ?? '–'}) · Provinsi: ${o.province ?? '–'} · Telepon: ${o.phone ?? '–'} · Koordinat: ${coord}`),
+      h('p', {}, o.address ?? 'Alamat belum diisi'),
+      h('h3', {}, `Customer Services (Frontliner aktif: ${fmtNum(cs.length)})`),
+      h('div', { class: 'table-wrap' }, csTable),
+      h('div', { class: 'actions' },
+        h('button', {
+          class: 'btn small',
+          type: 'button',
+          onclick: async () => {
+            await api('PATCH', `/api/data/outlets/${o.id}`, { status_aktif: o.status_aktif ? 0 : 1 });
+            toast(o.status_aktif ? 'Outlet dinonaktifkan' : 'Outlet diaktifkan');
+            openOutletDetail(o.id);
+            loadOutlets().catch(fail);
+          },
+        }, o.status_aktif ? 'Nonaktifkan' : 'Aktifkan'),
+      ),
+    );
+    $('#ot-detail').hidden = false;
+  } catch (err) { fail(err); }
+}
+
 /* ------------------------------------------------------------------ access */
 
 async function loadAccess() {
@@ -819,7 +895,7 @@ async function loadAudit() {
 const fail = (err) => toast(err.message, true);
 const loaders = {
   overview: async () => {}, policies: () => loadPolicies(true), karyawan: loadKaryawan,
-  transactions: loadTransactions, wilayah: async () => { if (latestAnalytics) renderAnalytics(latestAnalytics); else renderAnalytics(await api('GET', '/api/analytics')); },
+  transactions: loadTransactions, outlets: loadOutlets, wilayah: async () => { if (latestAnalytics) renderAnalytics(latestAnalytics); else renderAnalytics(await api('GET', '/api/analytics')); },
   import: async () => { await refreshClear(); }, nasabah: loadNasabah, access: loadAccess, logs: async () => { renderLive(); await loadAudit(); },
 };
 
@@ -838,6 +914,21 @@ function bindForms() {
   $('#ns-filters').addEventListener('submit', (e) => { e.preventDefault(); nsState.filters = formObj(e.target); nsState.offset = 0; loadNasabah().catch(fail); });
   $('#ns-group').addEventListener('change', () => loadNasabah().catch(fail));
   $('#ns-import').addEventListener('click', () => showTab('import'));
+  $('#ot-filters').addEventListener('submit', (e) => { e.preventDefault(); otState.filters = formObj(e.target); otState.offset = 0; loadOutlets().catch(fail); });
+  $('#ot-import').addEventListener('click', () => {
+    $('#api-form').elements.target.value = 'outlets';
+    showTab('import');
+  });
+  $('#ot-detail-close').addEventListener('click', () => { $('#ot-detail').hidden = true; });
+  $('#ot-create').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('POST', '/api/data/outlets', formObj(e.target));
+      e.target.reset();
+      toast('Outlet ditambahkan');
+      await loadOutlets();
+    } catch (err) { fail(err); }
+  });
   $('#nav').addEventListener('click', (e) => { const tab = e.target.closest('[data-tab]')?.dataset.tab; if (tab) showTab(tab); });
   $('#logout').addEventListener('click', async () => { await api('POST', '/api/logout').catch(() => {}); es?.close(); showLogin(); });
 

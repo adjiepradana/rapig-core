@@ -8,6 +8,7 @@ import { blindIndex, PURPOSE } from '../cryptoVault.js';
 import { HttpError, nowIso } from '../handlers/common.js';
 import * as karyawan from '../handlers/karyawanRepo.js';
 import * as transactions from '../handlers/transactionRepo.js';
+import * as outlets from '../handlers/outletsRepo.js';
 import { parseUpload } from './parsers.js';
 import { classify, fieldForColumn, extraColumnName, key, typeKey } from './classify.js';
 
@@ -16,6 +17,7 @@ const ROLLBACK = Symbol('preview');
 const CATEGORIES = {
   karyawan: ['divisi', 'jabatan', 'cabang_toko', 'provinsi'],
   transactions: ['jenis_aktivitas', 'provinsi'],
+  outlets: ['province'],
 };
 const MAX_ERRORS = 100;
 const TYPE_COLUMNS = ['divisi', 'jabatan'];
@@ -44,6 +46,10 @@ class Chunk {
   newCustomers = new Set();
   changedCustomers = new Set();
   newRecords = [];
+  outletsByExt = new Map();
+  outletsByName = new Map();
+  newOutlets = [];
+  changedOutlets = new Map();
   withoutGram = 0;       // new trades of unknown weight
   audit = [];            // { action, entity, row, payload() }: ids are only known once the rows are written
 
@@ -53,9 +59,16 @@ class Chunk {
   async load(items) {
     const nips = new Set();
     const phones = new Set();
+    const extIds = new Set();
+    const outletNames = new Set();
     for (const item of items) {
       if (item.error) continue;
-      if (item.cluster !== 'transactions') {
+      if (item.cluster === 'outlets') {
+        const ext = item.body.external_id ? String(item.body.external_id).trim() : '';
+        const name = item.body.name ? String(item.body.name).trim().toLowerCase() : '';
+        if (ext && !this.outletsByExt.has(ext)) extIds.add(ext);
+        if (name && !this.outletsByName.has(name)) outletNames.add(name);
+      } else if (item.cluster !== 'transactions') {
         const nip = String(item.body.nip ?? '').trim();
         if (nip && !this.employees.has(nip)) nips.add(nip);
       } else {
@@ -63,6 +76,18 @@ class Chunk {
           const idx = phoneIndex(item.body);
           if (!this.customers.has(idx)) phones.add(idx);
         } catch { /* reported when the row is handled */ }
+      }
+    }
+    if (extIds.size || outletNames.size) {
+      const extArr = [...extIds];
+      const nameArr = [...outletNames];
+      const rows = await all(
+        `SELECT * FROM outlets WHERE (external_id IS NOT NULL AND external_id = ANY(?)) OR lower(name) = ANY(?)`,
+        [extArr, nameArr],
+      );
+      for (const r of rows) {
+        if (r.external_id) this.outletsByExt.set(r.external_id, r);
+        this.outletsByName.set(r.name.toLowerCase(), r);
       }
     }
     if (nips.size) {
@@ -81,7 +106,42 @@ class Chunk {
 
   /** Returns 'inserted', 'updated' or 'skipped'; throws HttpError for invalid rows, which then leave no trace. */
   add(item) {
+    if (item.cluster === 'outlets') return this.#addOutlet(item);
     return item.cluster === 'transactions' ? this.#addTransaction(item) : this.#addEmployee(item);
+  }
+
+  #addOutlet({ body }) {
+    const row = outlets.buildOutlet(body);
+    const nameKey = row.name.toLowerCase();
+    const existing = (row.external_id && this.outletsByExt.get(row.external_id)) || this.outletsByName.get(nameKey);
+    if (!existing) {
+      this.newOutlets.push(row);
+      if (row.external_id) this.outletsByExt.set(row.external_id, row);
+      this.outletsByName.set(nameKey, row);
+      return 'inserted';
+    }
+    if (!existing.id) {
+      // Duplicate inside the same chunk: keep the latest values before insert.
+      if (!outlets.outletChanged(existing, row)) return 'skipped';
+      Object.assign(existing, {
+        ...row,
+        external_id: row.external_id ?? existing.external_id,
+        crm_created_at: row.crm_created_at ?? existing.crm_created_at,
+      });
+      return 'updated';
+    }
+    if (!outlets.outletChanged(existing, row)) return 'skipped';
+    const merged = {
+      ...existing,
+      ...row,
+      id: existing.id,
+      external_id: row.external_id ?? existing.external_id,
+      crm_created_at: row.crm_created_at ?? existing.crm_created_at,
+    };
+    this.changedOutlets.set(existing.id, merged);
+    if (merged.external_id) this.outletsByExt.set(merged.external_id, merged);
+    this.outletsByName.set(nameKey, merged);
+    return 'updated';
   }
 
   #addEmployee({ body }) {
@@ -146,6 +206,8 @@ class Chunk {
   async write() {
     // An API call may have added the same NIP since load().
     await karyawan.insertEmployees(this.newEmployees, 'ON CONFLICT (nip) DO NOTHING');
+    await outlets.insertOutlets(this.newOutlets, 'ON CONFLICT (external_id) DO NOTHING');
+    if (this.changedOutlets.size) await outlets.updateOutletRows([...this.changedOutlets.values()]);
     if (this.newCustomers.size) await transactions.insertUsers([...this.newCustomers]);
     if (this.changedCustomers.size) {
       const rows = [...this.changedCustomers];
@@ -180,7 +242,7 @@ function applyMapping(rows, mapping) {
   }
 }
 
-export async function runImport(buffer, { commit = false, actor, requestId = null, mapping = null }) {
+export async function runImport(buffer, { commit = false, actor, requestId = null, mapping = null, target = null }) {
   const { format, rows } = parseUpload(buffer);
   const sourceColumns = new Set();
   for (const { record } of rows) for (const c of Object.keys(record)) sourceColumns.add(c);
@@ -206,7 +268,7 @@ export async function runImport(buffer, { commit = false, actor, requestId = nul
     const known = await knownTypes();
     for (let start = 0; start < rows.length; start += CHUNK) {
       const part = rows.slice(start, start + CHUNK);
-      const items = part.map((row) => classify(row.record));
+      const items = part.map((row) => classify(row.record, target));
       const chunk = new Chunk(ctx);
       await chunk.load(items);
       for (const [i, row] of part.entries()) {

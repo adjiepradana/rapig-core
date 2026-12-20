@@ -15,6 +15,11 @@ const COLUMNS = {
   kota: ['kota', 'kabupaten', 'kota_kabupaten', 'kabupaten_kota', 'kota_kab', 'kab_kota', 'city'],
   asal: ['asal_kota_kabupaten', 'asal_kota', 'asal_daerah', 'asal'],
   kecamatan: ['kecamatan', 'kec', 'district'],
+  external_id: ['external_id', 'crm_id', 'outlet_id', 'kode_outlet'],
+  lat: ['lat', 'latitude'],
+  long: ['long', 'lng', 'longitude'],
+  city_id: ['city_id', 'area_id', 'id_kota'],
+  city_name: ['city_name', 'nama_kota'],
   status_aktif: ['status_aktif', 'aktif', 'status'],
   no_telepon: ['no_telepon', 'telepon', 'no_telp', 'no_hp', 'nomor_hp', 'no_handphone', 'no_wa', 'whatsapp', 'hp', 'phone', 'phone_number', 'mobile'],
   jenis_aktivitas: ['jenis_aktivitas', 'aktivitas', 'jenis_transaksi', 'tipe_transaksi'],
@@ -124,7 +129,9 @@ const HQ_UNITS = new Set([
   'gudang citra', 'host live', 'produksi lm', 'top level management', 'pengawas project',
 ]);
 const CLUSTER_ALIAS = {
-  karyawan: 'karyawan', frontoffice: 'karyawan', backoffice: 'karyawan', transactions: 'transactions', transaksi: 'transactions',
+  karyawan: 'karyawan', frontoffice: 'karyawan', backoffice: 'karyawan',
+  transactions: 'transactions', transaksi: 'transactions',
+  outlets: 'outlets', outlet: 'outlets', cabang: 'outlets',
 };
 
 /** Comparison key of a jabatan / divisi value: "Kepala  Toko", "kepala_toko" and "KEPALA TOKO" are the same type. */
@@ -132,9 +139,9 @@ export const typeKey = (v) => key(v).replace(/_/g, ' ');
 
 /**
  * Returns { cluster, body, waktu? } or { error }.
- * Order: explicit "klaster" column -> employee columns -> transaction fields.
+ * Order: explicit target override -> explicit "klaster" column -> employee columns -> transaction fields.
  */
-export function classify(record) {
+export function classify(record, target = null) {
   const f = normalize(record);
   const jabatan = f.jenis_pekerjaan ?? f.jabatan ?? f.kategori_jabatan;
   const isEmployee = Boolean(f.jenis_pekerjaan || f.divisi || f.sub_divisi
@@ -142,10 +149,35 @@ export function classify(record) {
     || (f.perusahaan && (f.cabang_toko || f.kecamatan)));
   const isTx = Boolean(f.jenis_aktivitas || f.gramasi || (f.no_telepon && !f.nip));
 
-  const cluster = f.klaster ? CLUSTER_ALIAS[key(f.klaster)] : (isEmployee ? 'karyawan' : isTx ? 'transactions' : null);
+  const forced = target ? CLUSTER_ALIAS[key(target)] : null;
+  if (target && !forced) return { error: `tujuan data "${target}" tidak dikenal` };
+  const cluster = forced ?? (f.klaster ? CLUSTER_ALIAS[key(f.klaster)] : (isEmployee ? 'karyawan' : isTx ? 'transactions' : null));
   if (!cluster) {
     return { error: f.klaster ? 'nilai kolom klaster tidak dikenal'
-      : 'tidak cocok dengan kategori mana pun (karyawan perlu divisi atau jabatan; transaksi perlu aktivitas/no_telepon)' };
+      : 'tidak cocok dengan kategori mana pun (karyawan perlu divisi atau jabatan; transaksi perlu aktivitas/no_telepon; atau pilih tujuan data Outlet)' };
+  }
+
+  if (cluster === 'outlets') {
+    const rawId = record.id;
+    const externalId = f.external_id ?? (rawId !== undefined && rawId !== null && typeof rawId !== 'object' ? String(rawId).trim() : undefined);
+    const rawCreated = record.created_at;
+    const crmCreated = (rawCreated !== undefined && rawCreated !== null && typeof rawCreated !== 'object' ? String(rawCreated).trim() : undefined) || f.tanggal_daftar;
+    return {
+      cluster,
+      body: {
+        external_id: externalId || undefined,
+        name: f.nama ?? f.cabang_toko,
+        phone: f.no_telepon,
+        address: f.alamat,
+        lat: f.lat,
+        long: f.long,
+        city_id: f.city_id,
+        city_name: f.city_name ?? f.kota,
+        province: f.provinsi,
+        crm_created_at: crmCreated || undefined,
+        status_aktif: f.status_aktif !== undefined ? (STATUS_ALIAS[key(f.status_aktif)] ?? f.status_aktif) : undefined,
+      },
+    };
   }
 
   if (cluster === 'karyawan') {
