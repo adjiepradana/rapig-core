@@ -15,7 +15,18 @@ const COLUMNS = {
   kota: ['kota', 'kabupaten', 'kota_kabupaten', 'kabupaten_kota', 'kota_kab', 'kab_kota', 'city'],
   asal: ['asal_kota_kabupaten', 'asal_kota', 'asal_daerah', 'asal'],
   kecamatan: ['kecamatan', 'kec', 'district'],
-  external_id: ['external_id', 'crm_id', 'outlet_id', 'kode_outlet'],
+  external_id: ['external_id', 'crm_id', 'kode_outlet', 'crm_cs_id', 'cs_id', 'product_id'],
+  moncs_staff_id: ['moncs_staff_id'],
+  email: ['email', 'email_cs'],
+  outlet_external_id: ['outlet_external_id', 'outlet_id'],
+  outlet_name: ['outlet_name'],
+  sku: ['sku', 'kode_produk'],
+  stocks: ['stocks', 'stock', 'stok'],
+  referral_rate: ['referral_rate'],
+  points_rate: ['points_rate'],
+  category_id: ['category_id'],
+  category_name: ['category_name', 'kategori', 'category'],
+  description: ['description', 'deskripsi'],
   lat: ['lat', 'latitude'],
   long: ['long', 'lng', 'longitude'],
   city_id: ['city_id', 'area_id', 'id_kota'],
@@ -132,6 +143,8 @@ const CLUSTER_ALIAS = {
   karyawan: 'karyawan', frontoffice: 'karyawan', backoffice: 'karyawan',
   transactions: 'transactions', transaksi: 'transactions',
   outlets: 'outlets', outlet: 'outlets', cabang: 'outlets',
+  customer_services: 'customer_services', customer_service: 'customer_services', cs: 'customer_services',
+  products: 'products', product: 'products', produk: 'products',
 };
 
 /** Comparison key of a jabatan / divisi value: "Kepala  Toko", "kepala_toko" and "KEPALA TOKO" are the same type. */
@@ -157,8 +170,59 @@ export function classify(record, target = null) {
       : 'tidak cocok dengan kategori mana pun (karyawan perlu divisi atau jabatan; transaksi perlu aktivitas/no_telepon; atau pilih tujuan data Outlet)' };
   }
 
-  if (cluster === 'outlets') {
+  if (cluster === 'products') {
+    const rawId = record.id ?? record.product_id;
+    const externalId = f.external_id ?? (rawId !== undefined && rawId !== null && typeof rawId !== 'object' ? String(rawId).trim() : undefined);
+    const rawCreated = record.created_at;
+    const crmCreated = (rawCreated !== undefined && rawCreated !== null && typeof rawCreated !== 'object' ? String(rawCreated).trim() : undefined) || f.tanggal_daftar;
+    const rawOutletId = record.outlet_id;
+    const outletExt = f.outlet_external_id ?? (rawOutletId !== undefined && rawOutletId !== null && typeof rawOutletId !== 'object' ? String(rawOutletId).trim() : undefined);
+    return {
+      cluster,
+      body: {
+        external_id: externalId || undefined,
+        name: f.nama,
+        sku: f.sku,
+        stocks: f.stocks,
+        referral_rate: f.referral_rate,
+        points_rate: f.points_rate,
+        category_id: f.category_id,
+        category_name: f.category_name,
+        outlet_external_id: outletExt || undefined,
+        outlet_name: f.outlet_name ?? f.cabang_toko,
+        description: f.description,
+        crm_created_at: crmCreated || undefined,
+        status_aktif: f.status_aktif !== undefined ? (STATUS_ALIAS[key(f.status_aktif)] ?? f.status_aktif) : undefined,
+      },
+    };
+  }
+
+  if (cluster === 'customer_services') {
     const rawId = record.id;
+    const externalId = f.external_id ?? (rawId !== undefined && rawId !== null && typeof rawId !== 'object' ? String(rawId).trim() : undefined);
+    const rawCreated = record.created_at;
+    const crmCreated = (rawCreated !== undefined && rawCreated !== null && typeof rawCreated !== 'object' ? String(rawCreated).trim() : undefined) || f.tanggal_daftar;
+    const rawOutletId = record.outlet_id;
+    const outletExt = f.outlet_external_id ?? (rawOutletId !== undefined && rawOutletId !== null && typeof rawOutletId !== 'object' ? String(rawOutletId).trim() : undefined);
+    const outletName = f.outlet_name ?? f.cabang_toko;
+    return {
+      cluster,
+      body: {
+        external_id: externalId || undefined,
+        moncs_staff_id: f.moncs_staff_id,
+        nip: f.nip,
+        name: f.nama,
+        email: f.email,
+        outlet_external_id: outletExt || undefined,
+        outlet_name: outletName,
+        crm_created_at: crmCreated || undefined,
+        status_aktif: f.status_aktif !== undefined ? (STATUS_ALIAS[key(f.status_aktif)] ?? f.status_aktif) : undefined,
+      },
+    };
+  }
+
+  if (cluster === 'outlets') {
+    const rawId = record.id ?? record.outlet_id;
     const externalId = f.external_id ?? (rawId !== undefined && rawId !== null && typeof rawId !== 'object' ? String(rawId).trim() : undefined);
     const rawCreated = record.created_at;
     const crmCreated = (rawCreated !== undefined && rawCreated !== null && typeof rawCreated !== 'object' ? String(rawCreated).trim() : undefined) || f.tanggal_daftar;
