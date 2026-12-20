@@ -1,0 +1,280 @@
+// Customer Services master data (from CRM IONBIT / REI, ready to link with Monitoring CS staff.crm_cs_id & nip).
+//  - API keys are strictly read-only (GET only).
+//  - Admins (Dashboard / JWT role=admin) may create, update, deactivate, or import.
+import { all, get, run, bulkInsert, isUniqueViolation } from '../dbManager.js';
+import { HttpError, validate, parseId, notFound, forbidden, nowIso } from './common.js';
+
+const SPEC = {
+  external_id: { type: 'string', max: 64 },
+  moncs_staff_id: { type: 'string', max: 64 },
+  nip: { type: 'string', max: 64 },
+  name: { type: 'string', required: true, max: 160 },
+  email: { type: 'string', max: 160 },
+  outlet_external_id: { type: 'string', max: 64 },
+  outlet_name: { type: 'string', max: 160 },
+  karyawan_id: { type: 'int', min: 1 },
+  crm_created_at: { type: 'string', max: 64 },
+  status_aktif: { type: 'bool' },
+};
+
+const INSERT_TYPES = {
+  external_id: 'text',
+  moncs_staff_id: 'text',
+  nip: 'text',
+  name: 'text',
+  email: 'text',
+  outlet_external_id: 'text',
+  outlet_name: 'text',
+  karyawan_id: 'bigint',
+  crm_created_at: 'text',
+  status_aktif: 'smallint',
+};
+
+const UPDATABLE_COLS = ['external_id', 'moncs_staff_id', 'nip', 'name', 'email', 'outlet_external_id', 'outlet_name', 'karyawan_id', 'crm_created_at', 'status_aktif'];
+
+function asStr(v) {
+  if (v === undefined || v === null || v === '') return undefined;
+  return String(v).trim();
+}
+
+function normalizeInput(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
+  const out = { ...body };
+  if (body.outlet && typeof body.outlet === 'object' && !Array.isArray(body.outlet)) {
+    if (out.outlet_external_id === undefined && body.outlet.id !== undefined) out.outlet_external_id = body.outlet.id;
+    if (out.outlet_name === undefined && body.outlet.name !== undefined) out.outlet_name = body.outlet.name;
+  }
+  for (const k of ['external_id', 'moncs_staff_id', 'nip', 'email', 'outlet_external_id', 'crm_created_at']) {
+    if (out[k] !== undefined) out[k] = asStr(out[k]);
+  }
+  return out;
+}
+
+export function buildCustomerService(body, { partial = false } = {}) {
+  const v = validate(normalizeInput(body), SPEC, { partial });
+  if (!partial) {
+    return {
+      external_id: v.external_id ?? null,
+      moncs_staff_id: v.moncs_staff_id ?? null,
+      nip: v.nip ?? null,
+      name: v.name,
+      email: v.email ?? null,
+      outlet_external_id: v.outlet_external_id ?? null,
+      outlet_name: v.outlet_name ?? null,
+      karyawan_id: v.karyawan_id ?? null,
+      crm_created_at: v.crm_created_at ?? null,
+      status_aktif: v.status_aktif ?? 1,
+    };
+  }
+  return v;
+}
+
+export function present(row) {
+  if (!row) return row;
+  return {
+    id: row.id,
+    external_id: row.external_id ?? null,
+    moncs_staff_id: row.moncs_staff_id ?? null,
+    nip: row.nip ?? null,
+    name: row.name,
+    email: row.email ?? null,
+    outlet: row.outlet_external_id !== null || row.outlet_name
+      ? { id: row.outlet_external_id && /^\d+$/.test(row.outlet_external_id) ? Number(row.outlet_external_id) : row.outlet_external_id, name: row.outlet_name ?? null }
+      : null,
+    outlet_external_id: row.outlet_external_id ?? null,
+    outlet_name: row.outlet_name ?? null,
+    karyawan_id: row.karyawan_id ?? null,
+    crm_created_at: row.crm_created_at ?? null,
+    status_aktif: row.status_aktif,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+export const insertCustomerServices = (rows, suffix = '') => bulkInsert('customer_services', INSERT_TYPES, rows, suffix);
+
+export async function updateCustomerServiceRows(rows) {
+  if (!rows.length) return 0;
+  const now = nowIso();
+  return run(
+    `UPDATE customer_services cs SET
+       external_id = COALESCE(d.external_id, cs.external_id),
+       moncs_staff_id = COALESCE(d.moncs_staff_id, cs.moncs_staff_id),
+       nip = COALESCE(d.nip, cs.nip),
+       name = d.name,
+       email = COALESCE(d.email, cs.email),
+       outlet_external_id = COALESCE(d.outlet_external_id, cs.outlet_external_id),
+       outlet_name = COALESCE(d.outlet_name, cs.outlet_name),
+       karyawan_id = COALESCE(d.karyawan_id, cs.karyawan_id),
+       crm_created_at = COALESCE(d.crm_created_at, cs.crm_created_at),
+       status_aktif = d.status_aktif,
+       updated_at = ?
+     FROM unnest(
+       ?::bigint[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::bigint[], ?::text[], ?::smallint[]
+     ) AS d (id, external_id, moncs_staff_id, nip, name, email, outlet_external_id, outlet_name, karyawan_id, crm_created_at, status_aktif)
+     WHERE cs.id = d.id`,
+    [
+      now,
+      rows.map((r) => r.id),
+      rows.map((r) => r.external_id ?? null),
+      rows.map((r) => r.moncs_staff_id ?? null),
+      rows.map((r) => r.nip ?? null),
+      rows.map((r) => r.name),
+      rows.map((r) => r.email ?? null),
+      rows.map((r) => r.outlet_external_id ?? null),
+      rows.map((r) => r.outlet_name ?? null),
+      rows.map((r) => r.karyawan_id ?? null),
+      rows.map((r) => r.crm_created_at ?? null),
+      rows.map((r) => r.status_aktif ?? 1),
+    ],
+  );
+}
+
+export function customerServiceChanged(existing, incoming) {
+  return UPDATABLE_COLS.some((c) => {
+    if (incoming[c] === null && c !== 'name' && c !== 'status_aktif') return false;
+    return (existing[c] ?? null) !== (incoming[c] ?? null);
+  });
+}
+
+function parseListPaging(query) {
+  const perPage = query.get('per_page');
+  const page = query.get('page');
+  if (perPage !== null || page !== null) {
+    const limit = Math.min(Math.max(parseInt(perPage ?? '50', 10) || 50, 1), 500);
+    const p = Math.max(parseInt(page ?? '1', 10) || 1, 1);
+    return { limit, offset: (p - 1) * limit };
+  }
+  const limit = Math.min(Math.max(parseInt(query.get('limit') ?? '50', 10) || 50, 1), 500);
+  const offset = Math.max(parseInt(query.get('offset') ?? '0', 10) || 0, 0);
+  return { limit, offset };
+}
+
+function assertAdmin(actor) {
+  if (actor.type === 'apikey') throw forbidden('customer-services API is read-only for API keys');
+  if (actor.role !== 'admin') throw forbidden('only admin may modify customer services');
+}
+
+async function list(query, actor) {
+  const clauses = [];
+  const params = {};
+  if (actor.cabang) {
+    clauses.push('lower(outlet_name) = lower(:actor_cabang)');
+    params.actor_cabang = actor.cabang;
+  }
+  if (actor.type === 'apikey') {
+    clauses.push('status_aktif = 1');
+  } else {
+    const status = query.get('status_aktif');
+    if (status === '0' || status === '1') {
+      clauses.push('status_aktif = :status_aktif');
+      params.status_aktif = Number(status);
+    }
+  }
+  const q = (query.get('q') ?? query.get('search') ?? '').trim();
+  if (q) {
+    clauses.push("(name ILIKE :q ESCAPE '\\' OR email ILIKE :q ESCAPE '\\' OR nip ILIKE :q ESCAPE '\\')");
+    params.q = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
+  }
+  const email = (query.get('email') ?? '').trim();
+  if (email) {
+    clauses.push('lower(email) = lower(:email)');
+    params.email = email;
+  }
+  const outletId = (query.get('outlet_id') ?? query.get('outlet_external_id') ?? '').trim();
+  if (outletId) {
+    clauses.push('outlet_external_id = :outlet_external_id');
+    params.outlet_external_id = outletId;
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const { limit, offset } = parseListPaging(query);
+  const { n: total } = await get(`SELECT COUNT(*) AS n FROM customer_services ${where}`, params);
+  const rows = await all(
+    `SELECT * FROM customer_services ${where} ORDER BY id ASC LIMIT :limit OFFSET :offset`,
+    { ...params, limit, offset },
+  );
+  return { data: rows.map(present), total, limit, offset };
+}
+
+async function findOwn(id, actor) {
+  const row = await get('SELECT * FROM customer_services WHERE id = ?', [id]);
+  if (!row) throw notFound('customer service');
+  if (actor.type === 'apikey' && row.status_aktif !== 1) throw notFound('customer service');
+  if (actor.cabang && (row.outlet_name ?? '').toLowerCase() !== actor.cabang.toLowerCase()) throw notFound('customer service');
+  return row;
+}
+
+async function stats() {
+  return get(
+    `SELECT COUNT(*) AS total,
+            COUNT(*) FILTER (WHERE status_aktif = 1) AS aktif,
+            COUNT(*) FILTER (WHERE outlet_external_id IS NOT NULL) AS "linkedOutlet",
+            COUNT(*) FILTER (WHERE moncs_staff_id IS NOT NULL) AS "linkedMoncs"
+     FROM customer_services`,
+  );
+}
+
+async function create(body, actor) {
+  assertAdmin(actor);
+  const v = buildCustomerService(body);
+  let row;
+  try {
+    row = await get(
+      `INSERT INTO customer_services (external_id, moncs_staff_id, nip, name, email, outlet_external_id, outlet_name, karyawan_id, crm_created_at, status_aktif)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+      [v.external_id, v.moncs_staff_id, v.nip, v.name, v.email, v.outlet_external_id, v.outlet_name, v.karyawan_id, v.crm_created_at, v.status_aktif],
+    );
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_CS', 'customer service external_id or moncs_staff_id already exists');
+    throw err;
+  }
+  return { status: 201, body: { data: present(row) } };
+}
+
+async function update(id, body, actor) {
+  assertAdmin(actor);
+  await findOwn(id, actor);
+  const v = buildCustomerService(body, { partial: true });
+  const sets = Object.keys(v).map((k) => `${k} = :${k}`);
+  let row;
+  try {
+    row = await get(
+      `UPDATE customer_services SET ${sets.join(', ')}, updated_at = :now WHERE id = :id RETURNING *`,
+      { ...v, now: nowIso(), id },
+    );
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_CS', 'customer service external_id or moncs_staff_id already exists');
+    throw err;
+  }
+  return { data: present(row) };
+}
+
+async function remove(id, query, actor) {
+  assertAdmin(actor);
+  await findOwn(id, actor);
+  if (query.get('permanen') === '1') {
+    await run('DELETE FROM customer_services WHERE id = ?', [id]);
+    return { deleted: id };
+  }
+  const row = await get('UPDATE customer_services SET status_aktif = 0, updated_at = ? WHERE id = ? RETURNING *', [nowIso(), id]);
+  return { data: present(row) };
+}
+
+export async function handle({ method, segments, query, body, actor }) {
+  const [resource, extra] = segments;
+  if (extra !== undefined) throw notFound('route');
+  if (!resource) {
+    if (method === 'GET') return list(query, actor);
+    if (method === 'POST') return create(body, actor);
+    throw new HttpError(405, 'METHOD_NOT_ALLOWED', `${method} not allowed`);
+  }
+  if (resource === 'stats') {
+    if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', `${method} not allowed`);
+    return stats();
+  }
+  const id = parseId(resource);
+  if (method === 'GET') return { data: present(await findOwn(id, actor)) };
+  if (method === 'PATCH' || method === 'PUT') return update(id, body, actor);
+  if (method === 'DELETE') return remove(id, query, actor);
+  throw new HttpError(405, 'METHOD_NOT_ALLOWED', `${method} not allowed`);
+}

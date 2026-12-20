@@ -3,7 +3,7 @@
 // automatically uses the transaction's connection, so repositories need not pass it around.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
-import { SCHEMA, OUTLETS, SCHEMA_VERSION } from './schema.js';
+import { SCHEMA, OUTLETS, OUTLETS_MONCS_MIGRATION, MONCS_FOUNDATION, MONCS_PHASE2, MONCS_PHASE3, PRODUCTS, SCHEMA_VERSION } from './schema.js';
 import { upgradeFrom1 } from './mergeEmployees.js';
 
 // COUNT / SUM / BIGINT / NUMERIC as JS numbers: all amounts here are far below 2^53.
@@ -158,13 +158,54 @@ export async function initDb({ waitMs = 60_000 } = {}) {
     if (versi === 1) {
       await upgradeFrom1();
       await current.getStore().client.query(OUTLETS);
-      await grantAdminOutletsScope();
+      await current.getStore().client.query(OUTLETS_MONCS_MIGRATION);
+      await current.getStore().client.query(MONCS_FOUNDATION);
+      await current.getStore().client.query(MONCS_PHASE2);
+      await current.getStore().client.query(MONCS_PHASE3);
+      await current.getStore().client.query(PRODUCTS);
+      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products']);
       await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
       return;
     }
     if (versi === 2) {
       await current.getStore().client.query(OUTLETS);
-      await grantAdminOutletsScope();
+      await current.getStore().client.query(OUTLETS_MONCS_MIGRATION);
+      await current.getStore().client.query(MONCS_FOUNDATION);
+      await current.getStore().client.query(MONCS_PHASE2);
+      await current.getStore().client.query(MONCS_PHASE3);
+      await current.getStore().client.query(PRODUCTS);
+      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products']);
+      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
+      return;
+    }
+    if (versi === 3) {
+      await current.getStore().client.query(OUTLETS_MONCS_MIGRATION);
+      await current.getStore().client.query(MONCS_FOUNDATION);
+      await current.getStore().client.query(MONCS_PHASE2);
+      await current.getStore().client.query(MONCS_PHASE3);
+      await current.getStore().client.query(PRODUCTS);
+      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products']);
+      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
+      return;
+    }
+    if (versi === 4) {
+      await current.getStore().client.query(MONCS_PHASE2);
+      await current.getStore().client.query(MONCS_PHASE3);
+      await current.getStore().client.query(PRODUCTS);
+      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products']);
+      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
+      return;
+    }
+    if (versi === 5) {
+      await current.getStore().client.query(MONCS_PHASE3);
+      await current.getStore().client.query(PRODUCTS);
+      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products']);
+      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
+      return;
+    }
+    if (versi === 6) {
+      await current.getStore().client.query(PRODUCTS);
+      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products']);
       await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
       return;
     }
@@ -174,15 +215,17 @@ export async function initDb({ waitMs = 60_000 } = {}) {
   });
 }
 
-async function grantAdminOutletsScope() {
+async function grantAdminScopes(required) {
   const admins = await all("SELECT id, scopes FROM admin_users WHERE role = 'admin'");
   for (const a of admins) {
     let scopes;
     try { scopes = JSON.parse(a.scopes); } catch { continue; }
-    if (Array.isArray(scopes) && !scopes.includes('outlets')) {
-      scopes.push('outlets');
-      await run('UPDATE admin_users SET scopes = ? WHERE id = ?', [JSON.stringify(scopes), a.id]);
+    if (!Array.isArray(scopes)) continue;
+    let changed = false;
+    for (const s of required) {
+      if (!scopes.includes(s)) { scopes.push(s); changed = true; }
     }
+    if (changed) await run('UPDATE admin_users SET scopes = ? WHERE id = ?', [JSON.stringify(scopes), a.id]);
   }
 }
 

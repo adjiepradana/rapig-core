@@ -2,8 +2,8 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { POLICIES_PATH } from './secrets.js';
 
-export const CLUSTERS = ['karyawan', 'transactions', 'outlets'];
-const DEFAULT_OUTLETS_POLICY = {
+export const CLUSTERS = ['karyawan', 'transactions', 'outlets', 'customer_services', 'monitoring_cs', 'products'];
+const DEFAULT_OPEN_READONLY_POLICY = {
   enabled: true,
   timeoutMs: 5000,
   maxUploadBytes: 1048576,
@@ -95,7 +95,16 @@ export function upgradePolicies(p) {
     next = { ...next, clusters: { karyawan, ...rest } };
   }
   if (next?.clusters && !next.clusters.outlets) {
-    next = { ...next, clusters: { ...next.clusters, outlets: structuredClone(DEFAULT_OUTLETS_POLICY) } };
+    next = { ...next, clusters: { ...next.clusters, outlets: structuredClone(DEFAULT_OPEN_READONLY_POLICY) } };
+  }
+  if (next?.clusters && !next.clusters.customer_services) {
+    next = { ...next, clusters: { ...next.clusters, customer_services: structuredClone(DEFAULT_OPEN_READONLY_POLICY) } };
+  }
+  if (next?.clusters && !next.clusters.monitoring_cs) {
+    next = { ...next, clusters: { ...next.clusters, monitoring_cs: structuredClone(DEFAULT_OPEN_READONLY_POLICY) } };
+  }
+  if (next?.clusters && !next.clusters.products) {
+    next = { ...next, clusters: { ...next.clusters, products: structuredClone(DEFAULT_OPEN_READONLY_POLICY) } };
   }
   return next;
 }

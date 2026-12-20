@@ -52,7 +52,7 @@ test('preview writes nothing; commit clusters rows; re-upload adds nothing', asy
 
   const done = await runImport(Buffer.from(CSV), { actor, commit: true });
   for (const r of [preview, done]) {
-    assert.deepEqual([r.clusters.karyawan.inserted, r.clusters.transactions.inserted, r.clusters.outlets.inserted], [2, 2, 0]);
+    assert.deepEqual([r.clusters.karyawan.inserted, r.clusters.transactions.inserted, r.clusters.outlets.inserted, r.clusters.customer_services.inserted], [2, 2, 0, 0]);
     assert.equal(r.unclassified, 2); // missing date, unknown category
   }
   assert.equal(await count('transaction_users'), 1);
@@ -61,7 +61,7 @@ test('preview writes nothing; commit clusters rows; re-upload adds nothing', asy
   assert.ok((await verifyAuditChain()).valid);
 
   const again = await runImport(Buffer.from(CSV), { actor, commit: true });
-  assert.deepEqual(Object.values(again.clusters).map((c) => c.inserted), [0, 0, 0]);
+  assert.deepEqual(Object.values(again.clusters).map((c) => c.inserted), [0, 0, 0, 0, 0]);
   assert.equal(await count('gold_transactions'), 3);
 });
 
@@ -132,7 +132,7 @@ test('export round-trips: re-import adds nothing, and masked export hides privat
   const full = await exportData('semua', { sensitive: true });
   for (const file of [JSON.stringify(full), ...Object.values(full).map(toCsv)]) {
     const r = await runImport(Buffer.from(file), { actor, commit: true });
-    assert.deepEqual(Object.values(r.clusters).map((c) => c.inserted + c.failed), [0, 0, 0], JSON.stringify(r.errors));
+    assert.deepEqual(Object.values(r.clusters).map((c) => c.inserted + c.failed), [0, 0, 0, 0, 0], JSON.stringify(r.errors));
     assert.equal(r.unclassified, 0);
   }
   assert.deepEqual(await Promise.all(tables.map(count)), before);

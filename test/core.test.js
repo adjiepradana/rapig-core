@@ -171,7 +171,7 @@ test('a policies.json with frontoffice and backoffice becomes one karyawan polic
   } };
   const { ok, errors, value } = validatePolicies(upgradePolicies(old));
   assert.ok(ok, errors.join());
-  assert.deepEqual(Object.keys(value.clusters), ['karyawan', 'transactions', 'outlets']);
+  assert.deepEqual(Object.keys(value.clusters), ['karyawan', 'transactions', 'outlets', 'customer_services', 'monitoring_cs', 'products']);
   const k = value.clusters.karyawan;
   assert.deepEqual([k.timeoutMs, k.rateLimit.max, k.ipWhitelist, k.ipWhitelistJwt, k.auth, k.requireNonce],
     [9000, 7, [], ['10.0.0.0/8'], ['apikey', 'jwt'], true]);

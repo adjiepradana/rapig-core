@@ -31,6 +31,8 @@
         <button data-tab="transactions"><span class="icon" aria-hidden="true">&#xf51e;</span>Transaksi</button>
         <button data-tab="nasabah"><span class="icon" aria-hidden="true">&#xf0c0;</span>Nasabah</button>
         <button data-tab="outlets"><span class="icon" aria-hidden="true">&#xf5a0;</span>Outlet</button>
+        <button data-tab="products"><span class="icon" aria-hidden="true">&#xf51e;</span>Produk</button>
+        <button data-tab="moncs"><span class="icon" aria-hidden="true">&#xf1de;</span>Monitoring CS</button>
         <button data-tab="wilayah"><span class="icon" aria-hidden="true">&#xf5a0;</span>Wilayah</button>
         <button data-tab="access"><span class="icon" aria-hidden="true">&#xf084;</span>Akses</button>
         <div class="nav-bottom">
@@ -256,6 +258,157 @@
         </details>
       </section>
 
+      <!-- Products -->
+      <section data-panel="products" hidden>
+        <header class="page-head"><h1>Produk</h1><span class="muted">katalog master produk dari CRM IONBIT (read-only untuk API key, buka 24 jam)</span></header>
+        <div id="pr-kpis" class="grid-4"></div>
+        <form class="card filters" id="pr-filters">
+          <input name="q" placeholder="Cari nama / SKU">
+          <input name="sku" placeholder="SKU exact">
+          <input name="category_id" type="number" min="1" placeholder="ID kategori">
+          <input name="outlet_id" placeholder="ID outlet">
+          <input name="min_stocks" type="number" min="0" placeholder="Stok minimal">
+          <select name="status_aktif" aria-label="Status"><option value="">Semua status</option><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
+          <button class="btn primary">Terapkan</button>
+          <button class="btn" type="button" id="pr-import">Tarik dari API</button>
+        </form>
+        <div class="card">
+          <h3>Daftar produk</h3>
+          <div class="table-wrap"><table id="pr-table"></table></div>
+          <div class="pager" id="pr-pager"></div>
+        </div>
+        <div id="pr-detail" class="card" hidden>
+          <div class="row-between">
+            <h3 id="pr-detail-title">Detail produk</h3>
+            <button class="btn small" type="button" id="pr-detail-close">Tutup</button>
+          </div>
+          <div id="pr-detail-body"></div>
+        </div>
+        <details class="card">
+          <summary>Tambah produk manual</summary>
+          <form id="pr-create" class="form-grid">
+            <label>External ID (Ionbit) <input name="external_id" placeholder="opsional"></label>
+            <label>Nama produk <input name="name" required></label>
+            <label>SKU <input name="sku"></label>
+            <label>Stok <input name="stocks" type="number" min="0" value="0"></label>
+            <label>Referral rate <input name="referral_rate"></label>
+            <label>Points rate <input name="points_rate"></label>
+            <label>ID kategori <input name="category_id" type="number" min="1"></label>
+            <label>Nama kategori <input name="category_name"></label>
+            <label>ID outlet <input name="outlet_external_id"></label>
+            <label>Nama outlet <input name="outlet_name"></label>
+            <label class="full">Deskripsi <input name="description"></label>
+            <div class="actions"><button class="btn primary">Simpan produk</button></div>
+          </form>
+        </details>
+      </section>
+
+      <!-- Monitoring CS -->
+      <section data-panel="moncs" hidden>
+        <header class="page-head"><h1>Monitoring CS</h1><span class="muted">sinkronisasi read-only dari API CRM ke bastion rapig-core (UU PDP terenkripsi)</span></header>
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h3>Status koneksi</h3>
+              <p class="muted" id="moncs-config-info">memuat…</p>
+            </div>
+            <div class="actions">
+              <button class="btn" type="button" id="moncs-test">Tes koneksi (/me)</button>
+              <button class="btn primary" type="button" id="moncs-sync-branches">Sync Branches</button>
+            </div>
+          </div>
+          <p id="moncs-test-result" class="muted"></p>
+        </div>
+        <div class="card">
+          <h3>Status sinkronisasi per resource</h3>
+          <div class="table-wrap"><table id="moncs-status-table"></table></div>
+        </div>
+        <div class="card">
+          <h3>Pelanggan Monitoring CS</h3>
+          <form class="filters" id="mc-filters">
+            <input name="q" placeholder="Cari nama">
+            <input name="phone" placeholder="No. HP exact (08… / +62…)">
+            <input name="nik" placeholder="NIK / SIM-… / PASPOR-…">
+            <select name="verified" aria-label="Verifikasi"><option value="">Semua status verifikasi</option><option value="true">Terverifikasi</option><option value="false">Belum terverifikasi</option></select>
+            <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan data sensitif</label>
+            <button class="btn primary">Terapkan</button>
+          </form>
+          <div class="table-wrap"><table id="mc-table"></table></div>
+          <div class="pager" id="mc-pager"></div>
+        </div>
+        <div id="mc-detail" class="card" hidden>
+          <div class="row-between">
+            <h3 id="mc-detail-title">Detail pelanggan Monitoring CS</h3>
+            <button class="btn small" type="button" id="mc-detail-close">Tutup</button>
+          </div>
+          <div id="mc-detail-body"></div>
+        </div>
+        <div id="mgr-kpis" class="grid-4"></div>
+        <div class="card">
+          <h3>Ulasan Google Maps</h3>
+          <form class="filters" id="mgr-filters">
+            <input name="q" placeholder="Cari nama">
+            <input name="branch" placeholder="Kode cabang (mis. PST)">
+            <select name="status" aria-label="Status ulasan"><option value="">Semua status</option><option value="sudah">Sudah mengulas</option><option value="diminta">Diminta</option><option value="belum">Belum</option></select>
+            <button class="btn primary">Terapkan</button>
+          </form>
+          <div class="table-wrap"><table id="mgr-table"></table></div>
+          <div class="pager" id="mgr-pager"></div>
+        </div>
+        <div id="mv-kpis" class="grid-4"></div>
+        <div class="card">
+          <h3>Kunjungan &amp; Transaksi Counter</h3>
+          <form class="filters" id="mv-filters">
+            <input name="q" placeholder="Cari nomor nota / nama">
+            <input name="branch" placeholder="Kode cabang (mis. PST)">
+            <select name="type" aria-label="Jenis"><option value="">Semua jenis</option><option value="jual">Jual</option><option value="beli">Beli</option><option value="cek">Cek Emas</option><option value="tukar">Tukar</option></select>
+            <select name="outcome" aria-label="Hasil"><option value="">Semua hasil</option><option value="sold">Jadi (sold)</option><option value="checked">Cek selesai</option><option value="cancelled_by_customer">Batal pelanggan</option><option value="cancelled">Batal petugas</option><option value="in_progress">Berjalan</option></select>
+            <label class="check"><input type="checkbox" name="exclude_invalidated" value="1"> Kecualikan diinvalidasi</label>
+            <button class="btn primary">Terapkan</button>
+          </form>
+          <div class="table-wrap"><table id="mv-table"></table></div>
+          <div class="pager" id="mv-pager"></div>
+        </div>
+        <div id="mv-detail" class="card" hidden>
+          <div class="row-between">
+            <h3 id="mv-detail-title">Detail kunjungan</h3>
+            <button class="btn small" type="button" id="mv-detail-close">Tutup</button>
+          </div>
+          <div id="mv-detail-body"></div>
+        </div>
+        <div class="card" id="mv-reasons-card" hidden>
+          <h3>Alasan tidak jadi teratas (tanpa salah_input)</h3>
+          <div id="mv-reasons" class="bars"></div>
+        </div>
+        <div id="mqc-kpis" class="grid-4"></div>
+        <div class="card">
+          <h3>Data Antrian</h3>
+          <form class="filters" id="mqc-filters">
+            <input name="branch" placeholder="Kode cabang (mis. PST)">
+            <input name="ticket" placeholder="Nomor tiket (mis. A012)">
+            <select name="status" aria-label="Status tiket"><option value="">Semua status</option><option value="called">Called</option><option value="served">Served</option><option value="superseded">Superseded</option><option value="cancelled">Cancelled</option></select>
+            <button class="btn primary">Terapkan</button>
+          </form>
+          <div class="table-wrap"><table id="mqc-table"></table></div>
+          <div class="pager" id="mqc-pager"></div>
+        </div>
+        <div class="card">
+          <h3>Tanggal Cutoff Cabang (Ionbit → Monitoring CS)</h3>
+          <form class="filters" id="cutoff-form">
+            <input name="crm_outlet_id" placeholder="CRM Outlet ID (mis. 12)" required>
+            <input name="moncs_started_at" placeholder="Mulai ISO UTC (mis. 2026-12-01T00:00:00Z)" required>
+            <input name="note" placeholder="Catatan (opsional)">
+            <button class="btn primary">Simpan cutoff</button>
+          </form>
+          <div class="table-wrap"><table id="cutoff-table"></table></div>
+        </div>
+        <div class="card">
+          <h3>Analitik Gabungan (Ionbit + Monitoring CS, bebas double-count)</h3>
+          <div id="comb-kpis" class="grid-4"></div>
+          <div class="table-wrap"><table id="comb-table"></table></div>
+        </div>
+      </section>
+
       <!-- Import -->
       <section data-panel="import" hidden>
         <header class="page-head"><h1>Import &amp; Export</h1><span class="muted">import: file atau API aplikasi lain · maks. 100 MB / 2.000.000 baris · karyawan dan nasabah dipilah otomatis</span></header>
@@ -291,6 +444,8 @@
             <select name="target" aria-label="Tujuan data">
               <option value="">Otomatis (karyawan / transaksi)</option>
               <option value="outlets">Outlet</option>
+              <option value="customer_services">Customer Service</option>
+              <option value="products">Produk</option>
               <option value="karyawan">Karyawan</option>
               <option value="transactions">Nasabah &amp; transaksi</option>
             </select>
@@ -305,6 +460,8 @@
             <select name="target" aria-label="Tujuan data">
               <option value="">Otomatis (karyawan / transaksi)</option>
               <option value="outlets">Outlet</option>
+              <option value="customer_services">Customer Service</option>
+              <option value="products">Produk</option>
               <option value="karyawan">Karyawan</option>
               <option value="transactions">Nasabah &amp; transaksi</option>
             </select>
@@ -336,6 +493,8 @@
           <p><strong>Migrasi nasabah</strong>: <code>nama, no_telepon, kota, kecamatan</code>, opsional <code>provinsi, status_transaksi, pernah_jual, pernah_beli</code> (ya / tidak)</p>
           <p><strong>Kolom bebas nasabah</strong>: kolom lain pada baris transaksi/nasabah ikut disimpan (terenkripsi) dan tampil di menu Nasabah. Kolom pribadi (NIK, alamat, email, rekening, dan sejenisnya) hanya keluar di export dengan data sensitif.</p>
           <p><strong>Outlet</strong> (pilih Tujuan data: <code>Outlet</code>; upsert otomatis berdasarkan <code>external_id</code> / <code>id</code>): <code>id (external_id), name (nama), phone, address, lat, long, city.id (city_id / area_id), city.name (city_name / kota), province (provinsi), created_at, status_aktif</code></p>
+          <p><strong>Customer Service</strong> (pilih Tujuan data: <code>Customer Service</code>; upsert otomatis berdasarkan <code>external_id</code> / <code>id</code>): <code>id (external_id), name (nama), email, nip, outlet.id (outlet_external_id), outlet.name (outlet_name), created_at, status_aktif</code></p>
+          <p><strong>Produk</strong> (pilih Tujuan data: <code>Produk</code>; upsert otomatis berdasarkan <code>external_id</code> / <code>sku</code>): <code>id (external_id), name (nama), sku, stocks, referral_rate, points_rate, category.id (category_id), category.name (category_name), outlet.id (outlet_external_id), outlet.name (outlet_name), description, created_at, status_aktif</code></p>
           <p class="muted">Kolom <code>klaster</code> (karyawan / transaksi / outlets) boleh ditambahkan untuk menentukan tujuan secara eksplisit. NIP, nomor telepon, atau transaksi yang sudah ada akan dilewati; outlet yang sudah ada diperbarui bila isinya berubah.</p>
         </details>
       </section>
@@ -366,6 +525,9 @@
               <label class="check"><input type="checkbox" name="scopes" value="karyawan" checked> karyawan</label>
               <label class="check"><input type="checkbox" name="scopes" value="transactions" checked> transactions</label>
               <label class="check"><input type="checkbox" name="scopes" value="outlets"> outlets</label>
+              <label class="check"><input type="checkbox" name="scopes" value="customer_services"> customer_services</label>
+              <label class="check"><input type="checkbox" name="scopes" value="monitoring_cs"> monitoring_cs</label>
+              <label class="check"><input type="checkbox" name="scopes" value="products"> products</label>
             </fieldset>
             <div class="actions"><button class="btn primary">Buat kunci</button></div>
           </form>
@@ -408,7 +570,7 @@
           <div class="row-between"><h3>Audit log</h3>
             <form id="audit-filters" class="filters-inline">
               <select name="category"><option value="">Semua kategori</option><option value="gateway">gateway</option><option value="admin">admin</option><option value="auth">auth</option></select>
-              <select name="cluster"><option value="">Semua data</option><option>karyawan</option><option>transactions</option><option>outlets</option></select>
+              <select name="cluster"><option value="">Semua data</option><option>karyawan</option><option>transactions</option><option>outlets</option><option>customer_services</option><option>monitoring_cs</option><option>products</option></select>
               <label class="check"><input type="checkbox" name="errors" value="1"> status ≥ 400</label>
               <button class="btn">Muat</button>
             </form>

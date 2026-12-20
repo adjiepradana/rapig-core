@@ -52,7 +52,7 @@ test('upgradePolicies adds outlets policy for older policies.json', () => {
   assert.equal(upgraded.clusters.outlets.operatingHours.enabled, false);
   assert.deepEqual(upgraded.clusters.outlets.auth, ['apikey', 'jwt']);
   assert.equal(loadPolicies().clusters.outlets.enabled, true);
-  assert.equal(SCHEMA_VERSION, 3);
+  assert.equal(SCHEMA_VERSION, 7);
 });
 
 test('pullApi follows meta.current_page / meta.last_page and stops on last page', async () => {
@@ -168,14 +168,16 @@ test('outlets API enforces read-only for API keys and enriches customer_services
   assert.equal(afterDeactivate.total, 0);
 });
 
-test('v2 database upgrades cleanly to v3 and grants admin outlets scope', async () => {
+test('v2 database upgrades cleanly to v5 and grants admin outlets + customer_services + monitoring_cs scopes', async () => {
   await run('DROP TABLE outlets');
   await run('UPDATE skema SET versi = 2');
   await run("INSERT INTO admin_users (username, password_hash, role, scopes) VALUES ('oldadmin', 'x', 'admin', '[\"karyawan\",\"transactions\"]')");
   await initDb();
-  assert.equal((await get('SELECT versi FROM skema')).versi, 3);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 7);
   const scopes = JSON.parse((await get("SELECT scopes FROM admin_users WHERE username = 'oldadmin'")).scopes);
   assert.ok(scopes.includes('outlets'));
-  const tables = (await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'outlets'"));
-  assert.equal(tables.length, 1);
+  assert.ok(scopes.includes('customer_services'));
+  assert.ok(scopes.includes('monitoring_cs'));
+  const tables = (await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('outlets', 'sync_state', 'customer_services', 'branch_cutoffs', 'moncs_customers', 'moncs_google_reviews')"));
+  assert.equal(tables.length, 6);
 });

@@ -9,6 +9,8 @@ import { HttpError, nowIso } from '../handlers/common.js';
 import * as karyawan from '../handlers/karyawanRepo.js';
 import * as transactions from '../handlers/transactionRepo.js';
 import * as outlets from '../handlers/outletsRepo.js';
+import * as customerServices from '../handlers/customerServicesRepo.js';
+import * as products from '../handlers/productsRepo.js';
 import { parseUpload } from './parsers.js';
 import { classify, fieldForColumn, extraColumnName, key, typeKey } from './classify.js';
 
@@ -18,6 +20,8 @@ const CATEGORIES = {
   karyawan: ['divisi', 'jabatan', 'cabang_toko', 'provinsi'],
   transactions: ['jenis_aktivitas', 'provinsi'],
   outlets: ['province'],
+  customer_services: ['outlet_name'],
+  products: ['category_name'],
 };
 const MAX_ERRORS = 100;
 const TYPE_COLUMNS = ['divisi', 'jabatan'];
@@ -50,6 +54,14 @@ class Chunk {
   outletsByName = new Map();
   newOutlets = [];
   changedOutlets = new Map();
+  csByExt = new Map();
+  csByEmail = new Map();
+  newCs = [];
+  changedCs = new Map();
+  prodByExt = new Map();
+  prodBySku = new Map();
+  newProds = [];
+  changedProds = new Map();
   withoutGram = 0;       // new trades of unknown weight
   audit = [];            // { action, entity, row, payload() }: ids are only known once the rows are written
 
@@ -61,9 +73,23 @@ class Chunk {
     const phones = new Set();
     const extIds = new Set();
     const outletNames = new Set();
+    const csExtIds = new Set();
+    const csEmails = new Set();
+    const prodExtIds = new Set();
+    const prodSkus = new Set();
     for (const item of items) {
       if (item.error) continue;
-      if (item.cluster === 'outlets') {
+      if (item.cluster === 'products') {
+        const ext = item.body.external_id ? String(item.body.external_id).trim() : '';
+        const sku = item.body.sku ? String(item.body.sku).trim().toLowerCase() : '';
+        if (ext && !this.prodByExt.has(ext)) prodExtIds.add(ext);
+        if (sku && !this.prodBySku.has(sku)) prodSkus.add(sku);
+      } else if (item.cluster === 'customer_services') {
+        const ext = item.body.external_id ? String(item.body.external_id).trim() : '';
+        const email = item.body.email ? String(item.body.email).trim().toLowerCase() : '';
+        if (ext && !this.csByExt.has(ext)) csExtIds.add(ext);
+        if (email && !this.csByEmail.has(email)) csEmails.add(email);
+      } else if (item.cluster === 'outlets') {
         const ext = item.body.external_id ? String(item.body.external_id).trim() : '';
         const name = item.body.name ? String(item.body.name).trim().toLowerCase() : '';
         if (ext && !this.outletsByExt.has(ext)) extIds.add(ext);
@@ -76,6 +102,30 @@ class Chunk {
           const idx = phoneIndex(item.body);
           if (!this.customers.has(idx)) phones.add(idx);
         } catch { /* reported when the row is handled */ }
+      }
+    }
+    if (prodExtIds.size || prodSkus.size) {
+      const rows = await all(
+        `SELECT * FROM products
+         WHERE (external_id IS NOT NULL AND external_id = ANY(?))
+            OR (sku IS NOT NULL AND lower(sku) = ANY(?))`,
+        [[...prodExtIds], [...prodSkus]],
+      );
+      for (const r of rows) {
+        if (r.external_id) this.prodByExt.set(r.external_id, r);
+        if (r.sku) this.prodBySku.set(r.sku.toLowerCase(), r);
+      }
+    }
+    if (csExtIds.size || csEmails.size) {
+      const rows = await all(
+        `SELECT * FROM customer_services
+         WHERE (external_id IS NOT NULL AND external_id = ANY(?))
+            OR (email IS NOT NULL AND lower(email) = ANY(?))`,
+        [[...csExtIds], [...csEmails]],
+      );
+      for (const r of rows) {
+        if (r.external_id) this.csByExt.set(r.external_id, r);
+        if (r.email) this.csByEmail.set(r.email.toLowerCase(), r);
       }
     }
     if (extIds.size || outletNames.size) {
@@ -106,8 +156,91 @@ class Chunk {
 
   /** Returns 'inserted', 'updated' or 'skipped'; throws HttpError for invalid rows, which then leave no trace. */
   add(item) {
+    if (item.cluster === 'products') return this.#addProduct(item);
+    if (item.cluster === 'customer_services') return this.#addCustomerService(item);
     if (item.cluster === 'outlets') return this.#addOutlet(item);
     return item.cluster === 'transactions' ? this.#addTransaction(item) : this.#addEmployee(item);
+  }
+
+  #addProduct({ body }) {
+    const row = products.buildProduct(body);
+    const skuKey = row.sku ? row.sku.toLowerCase() : '';
+    const existing = (row.external_id && this.prodByExt.get(row.external_id)) || (skuKey && this.prodBySku.get(skuKey));
+    if (!existing) {
+      this.newProds.push(row);
+      if (row.external_id) this.prodByExt.set(row.external_id, row);
+      if (skuKey) this.prodBySku.set(skuKey, row);
+      return 'inserted';
+    }
+    if (!existing.id) {
+      if (!products.productChanged(existing, row)) return 'skipped';
+      Object.assign(existing, {
+        ...row,
+        external_id: row.external_id ?? existing.external_id,
+        crm_created_at: row.crm_created_at ?? existing.crm_created_at,
+      });
+      return 'updated';
+    }
+    if (!products.productChanged(existing, row)) return 'skipped';
+    const merged = {
+      ...existing,
+      ...row,
+      id: existing.id,
+      external_id: row.external_id ?? existing.external_id,
+      sku: row.sku ?? existing.sku,
+      referral_rate: row.referral_rate ?? existing.referral_rate,
+      points_rate: row.points_rate ?? existing.points_rate,
+      category_id: row.category_id ?? existing.category_id,
+      category_name: row.category_name ?? existing.category_name,
+      outlet_external_id: row.outlet_external_id ?? existing.outlet_external_id,
+      outlet_name: row.outlet_name ?? existing.outlet_name,
+      description: row.description ?? existing.description,
+      crm_created_at: row.crm_created_at ?? existing.crm_created_at,
+    };
+    this.changedProds.set(existing.id, merged);
+    if (merged.external_id) this.prodByExt.set(merged.external_id, merged);
+    if (merged.sku) this.prodBySku.set(merged.sku.toLowerCase(), merged);
+    return 'updated';
+  }
+
+  #addCustomerService({ body }) {
+    const row = customerServices.buildCustomerService(body);
+    const emailKey = row.email ? row.email.toLowerCase() : '';
+    const existing = (row.external_id && this.csByExt.get(row.external_id)) || (emailKey && this.csByEmail.get(emailKey));
+    if (!existing) {
+      this.newCs.push(row);
+      if (row.external_id) this.csByExt.set(row.external_id, row);
+      if (emailKey) this.csByEmail.set(emailKey, row);
+      return 'inserted';
+    }
+    if (!existing.id) {
+      if (!customerServices.customerServiceChanged(existing, row)) return 'skipped';
+      Object.assign(existing, {
+        ...row,
+        external_id: row.external_id ?? existing.external_id,
+        moncs_staff_id: row.moncs_staff_id ?? existing.moncs_staff_id,
+        crm_created_at: row.crm_created_at ?? existing.crm_created_at,
+      });
+      return 'updated';
+    }
+    if (!customerServices.customerServiceChanged(existing, row)) return 'skipped';
+    const merged = {
+      ...existing,
+      ...row,
+      id: existing.id,
+      external_id: row.external_id ?? existing.external_id,
+      moncs_staff_id: row.moncs_staff_id ?? existing.moncs_staff_id,
+      nip: row.nip ?? existing.nip,
+      email: row.email ?? existing.email,
+      outlet_external_id: row.outlet_external_id ?? existing.outlet_external_id,
+      outlet_name: row.outlet_name ?? existing.outlet_name,
+      karyawan_id: row.karyawan_id ?? existing.karyawan_id,
+      crm_created_at: row.crm_created_at ?? existing.crm_created_at,
+    };
+    this.changedCs.set(existing.id, merged);
+    if (merged.external_id) this.csByExt.set(merged.external_id, merged);
+    if (merged.email) this.csByEmail.set(merged.email.toLowerCase(), merged);
+    return 'updated';
   }
 
   #addOutlet({ body }) {
@@ -208,6 +341,10 @@ class Chunk {
     await karyawan.insertEmployees(this.newEmployees, 'ON CONFLICT (nip) DO NOTHING');
     await outlets.insertOutlets(this.newOutlets, 'ON CONFLICT (external_id) DO NOTHING');
     if (this.changedOutlets.size) await outlets.updateOutletRows([...this.changedOutlets.values()]);
+    await customerServices.insertCustomerServices(this.newCs, 'ON CONFLICT (external_id) DO NOTHING');
+    if (this.changedCs.size) await customerServices.updateCustomerServiceRows([...this.changedCs.values()]);
+    await products.insertProducts(this.newProds, 'ON CONFLICT (external_id) DO NOTHING');
+    if (this.changedProds.size) await products.updateProductRows([...this.changedProds.values()]);
     if (this.newCustomers.size) await transactions.insertUsers([...this.newCustomers]);
     if (this.changedCustomers.size) {
       const rows = [...this.changedCustomers];

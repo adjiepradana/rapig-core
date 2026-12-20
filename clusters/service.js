@@ -10,6 +10,11 @@ import { HttpError } from './handlers/common.js';
 import * as karyawan from './handlers/karyawanRepo.js';
 import * as transactions from './handlers/transactionRepo.js';
 import * as outlets from './handlers/outletsRepo.js';
+import * as customer_services from './handlers/customerServicesRepo.js';
+import * as monitoring_cs from './handlers/monitoringCsRepo.js';
+import * as products from './handlers/productsRepo.js';
+import * as compatV1 from './handlers/compatV1Repo.js';
+import { getSyncStatus, testMoncsConnection, runMoncsSync, resetSyncCursor, listCutoffs, upsertCutoff, deleteCutoff, startMoncsScheduler } from './sync/moncsSync.js';
 import { runImport } from './import/importer.js';
 import { exportData } from './import/exporter.js';
 import { clearData } from './clear.js';
@@ -18,7 +23,7 @@ import * as nasabah from './handlers/nasabahRepo.js';
 const HOST = process.env.CLUSTER_HOST || '127.0.0.1';
 const PORT = Number(process.env.CLUSTER_PORT || 9001);
 const MAX_BODY = 2 * 1024 * 1024;
-const REPOS = { karyawan, transactions, outlets };
+const REPOS = { karyawan, transactions, outlets, customer_services, monitoring_cs, products };
 
 const tokenDigest = createHash('sha256').update(getSecrets().internalToken).digest();
 function authorizedInternal(req) {
@@ -134,6 +139,37 @@ const server = http.createServer(async (req, res) => {
           requestId: req.headers['x-request-id'] || `import-${Date.now()}`,
         }), startedAt);
       }
+      if (rest.join('/') === 'moncs/status' && req.method === 'GET') {
+        return send(res, 200, await getSyncStatus(), startedAt);
+      }
+      if (rest.join('/') === 'moncs/test' && req.method === 'GET') {
+        return send(res, 200, await testMoncsConnection(), startedAt);
+      }
+      if (rest.join('/') === 'moncs/sync' && req.method === 'POST') {
+        const body = await readJson(req);
+        const resource = String(body?.resource || url.searchParams.get('resource') || 'branches');
+        return send(res, 200, await runMoncsSync(resource), startedAt);
+      }
+      if (rest.join('/') === 'moncs/reset-cursor' && req.method === 'POST') {
+        const body = await readJson(req);
+        const resource = String(body?.resource || '');
+        return send(res, 200, await resetSyncCursor(resource), startedAt);
+      }
+      if (rest.join('/') === 'moncs/cutoffs' && req.method === 'GET') {
+        return send(res, 200, { data: await listCutoffs() }, startedAt);
+      }
+      if (rest.join('/') === 'moncs/cutoffs' && req.method === 'POST') {
+        const body = await readJson(req);
+        return send(res, 200, { data: await upsertCutoff(body || {}) }, startedAt);
+      }
+      if (rest[0] === 'compat' && rest[1] === 'v1') {
+        return send(res, 200, await compatV1.handle({ method: req.method, segments: rest.slice(2), query: url.searchParams }), startedAt);
+      }
+      if (rest[0] === 'moncs' && rest[1] === 'cutoffs' && rest[2] && req.method === 'DELETE') {
+        const ok = await deleteCutoff(rest[2]);
+        if (!ok) throw new HttpError(404, 'NOT_FOUND', 'cutoff not found');
+        return send(res, 200, { deleted: rest[2] }, startedAt);
+      }
       throw new HttpError(404, 'NOT_FOUND', 'route not found');
     }
     const repo = head === 'transactions' && rest[0] === 'nasabah' ? nasabah : REPOS[head];
@@ -166,12 +202,15 @@ const server = http.createServer(async (req, res) => {
 
 server.keepAliveTimeout = 65_000;
 await get('SELECT versi FROM skema'); // fail fast when main.js has not prepared the database
+let stopScheduler = () => {};
 server.listen(PORT, HOST, () => {
   console.log(`[clusters] data engine listening on http://${HOST}:${PORT}`);
+  stopScheduler = startMoncsScheduler();
   process.send?.({ type: 'ready', service: 'clusters' });
 });
 
 function shutdown() {
+  stopScheduler();
   server.close(async () => { await closeDb().catch(() => {}); process.exit(0); });
   setTimeout(() => process.exit(0), 3000).unref();
 }

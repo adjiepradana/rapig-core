@@ -15,6 +15,9 @@
   --series-1: #257de0;       /* karyawan */
   --series-2: #7c5ce0;       /* outlets */
   --series-3: #00b894;       /* transactions */
+  --series-4: #d97706;       /* customer_services */
+  --series-5: #0891b2;       /* monitoring_cs */
+  --series-6: #16a34a;       /* products */
   --seq: #257de0;            /* single-hue magnitude bars */
   /* status (reserved, always paired with icon + label) */
   --good: #0aac23;
@@ -80,7 +83,7 @@ details.card[open] > summary { margin-bottom: 14px; }
 .kpi { position: relative; }
 .kpi-head { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 10px; }
 .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: none; }
-.swatch.s1 { background: var(--series-1); } .swatch.s2 { background: var(--series-2); } .swatch.s3 { background: var(--series-3); }
+.swatch.s1 { background: var(--series-1); } .swatch.s2 { background: var(--series-2); } .swatch.s3 { background: var(--series-3); } .swatch.s4 { background: var(--series-4); } .swatch.s5 { background: var(--series-5); } .swatch.s6 { background: var(--series-6); }
 .kpi-values { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .kpi-values div { display: flex; flex-direction: column; }
 .kpi-values strong { font-size: 20px; }
