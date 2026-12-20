@@ -115,9 +115,15 @@ export function buildUser(body, actor, waktu = null) {
   };
 }
 
-/** Validates a BELI_EMAS / JUAL_EMAS entry. */
-export function buildRecord(body) {
-  const v = validate(body, RECORD_SPEC);
+/**
+ * Validates a BELI_EMAS / JUAL_EMAS entry. Imports may lack the weight (blank or 0), because some sources do not
+ * record it: it is stored as 0, which means unknown. Never substitute a small weight, it ruins price per gram.
+ */
+export function buildRecord(body, { allowUnknownGram = false } = {}) {
+  const unknown = allowUnknownGram && (body.gramasi === undefined || body.gramasi === null || Number(body.gramasi) === 0);
+  const { gramasi, ...rest } = RECORD_SPEC;
+  const v = validate(body, unknown ? rest : RECORD_SPEC);
+  if (unknown) return { ...v, gramasi: 0 };
   v.gramasi = Math.round(v.gramasi * 10000) / 10000;
   return v;
 }

@@ -274,7 +274,7 @@
         <details class="card">
           <summary>Kolom yang dikenali</summary>
           <p><strong>Karyawan</strong> (divisi dan jabatan bebas, disimpan sesuai data; salah satunya wajib): <code>nip, nama, divisi (sub_divisi), jabatan (posisi_jabatan), kategori_jabatan, cabang, perusahaan, provinsi, kota (asal_kota), kecamatan, status</code>; sensitif (dienkripsi): <code>nik, alamat, no_rekening, npwp, gaji, no_telepon</code></p>
-          <p><strong>Transaksi</strong>: <code>nama, no_telepon, provinsi, kota, kecamatan, jenis_transaksi, gramasi, nominal, tanggal</code> (jual/beli wajib bertanggal)</p>
+          <p><strong>Transaksi</strong>: <code>nama, no_telepon, provinsi, kota, kecamatan, jenis_transaksi, gramasi, nominal, tanggal</code> (jual/beli wajib bertanggal; gramasi boleh kosong bila tidak diketahui)</p>
           <p><strong>Migrasi nasabah</strong>: <code>nama, no_telepon, kota, kecamatan</code>, opsional <code>provinsi, status_transaksi, pernah_jual, pernah_beli</code> (ya / tidak)</p>
           <p><strong>Kolom bebas nasabah</strong>: kolom lain pada baris transaksi/nasabah ikut disimpan (terenkripsi) dan tampil di menu Nasabah. Kolom pribadi (NIK, alamat, email, rekening, dan sejenisnya) hanya keluar di export dengan data sensitif.</p>
           <p class="muted">Kolom <code>klaster</code> (karyawan / transaksi) boleh ditambahkan untuk menentukan tujuan secara eksplisit. NIP, nomor telepon, atau transaksi yang sudah ada akan dilewati.</p>

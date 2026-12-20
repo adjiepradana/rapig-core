@@ -39,6 +39,13 @@ const fmtRpShort = (n) => {
   return fmtRp(n);
 };
 const fmtGram = (g) => `${(g ?? 0).toLocaleString('id-ID', { maximumFractionDigits: 3 })} g`;
+// Ionbit does not send a weight for some trades; older exports filled in 0.001 g. Both mean: weight unknown.
+const hasGram = (r) => Boolean(r.gramasi) && r.gramasi !== 0.001;
+/** Without a weight there is no price per gram; the nominal is shown instead. */
+const fmtHargaGram = (r) => {
+  const harga = hasGram(r) ? r.harga_per_gram : r.nominal;
+  return harga ? fmtRp(harga) : '–';
+};
 function fmtBytes(b, perSec = false) {
   const u = ['B', 'KB', 'MB', 'GB'];
   let i = 0;
@@ -301,7 +308,7 @@ function renderTxKpis(a) {
     { label: 'Nasabah', key: 'nama_user' },
     { label: 'Kota/Kab.', key: 'kota_kabupaten' },
     { label: 'Aktivitas', fmt: (r) => AKTIVITAS_LABEL[r.jenis_aktivitas] },
-    { label: 'Gramasi', num: true, fmt: (r) => fmtGram(r.gramasi) },
+    { label: 'Gramasi', num: true, fmt: (r) => (hasGram(r) ? fmtGram(r.gramasi) : '–') },
     { label: 'Nominal', num: true, fmt: (r) => fmtRp(r.nominal) },
   ], tx.recent);
 }
@@ -537,9 +544,9 @@ async function loadTransactions() {
     { label: 'Nasabah', fmt: (r) => `${r.nama_user} (#${r.user_id})` },
     { label: 'Wilayah', fmt: (r) => `${r.kecamatan}, ${r.kota_kabupaten}, ${r.provinsi}` },
     { label: 'Aktivitas', fmt: (r) => AKTIVITAS_LABEL[r.jenis_aktivitas] },
-    { label: 'Gramasi', num: true, fmt: (r) => (r.gramasi ? fmtGram(r.gramasi) : '–') },
+    { label: 'Gramasi', num: true, fmt: (r) => (hasGram(r) ? fmtGram(r.gramasi) : '–') },
     { label: 'Nominal', num: true, fmt: (r) => (r.nominal ? fmtRp(r.nominal) : '–') },
-    { label: 'Harga/gram', num: true, fmt: (r) => (r.harga_per_gram ? fmtRp(r.harga_per_gram) : '–') },
+    { label: 'Harga/gram', num: true, fmt: fmtHargaGram },
   ], records.data);
   renderPager($('#tx-pager'), records, (o) => { txState.offset = o; loadTransactions().catch(fail); });
   renderTable($('#tu-table'), [
@@ -591,6 +598,7 @@ function renderImport(r) {
   const total = Object.values(r.clusters).reduce((s, c) => s + c.inserted + c.updated, 0);
   $('#import-summary').textContent = `${r.committed ? 'Selesai diimpor' : 'Pratinjau (belum disimpan)'}: ${r.format.toUpperCase()}, ${fmtNum(r.totalRows)} baris, `
     + `${fmtNum(total)} ${r.committed ? 'tersimpan' : 'siap diimpor'}, ${fmtNum(r.unclassified)} tidak terkategori.`
+    + (r.withoutGram ? ` ${fmtNum(r.withoutGram)} transaksi tanpa gramasi (dicatat sebagai tidak diketahui; bila seharusnya ada, periksa nama kolomnya).` : '')
     + (r.extraColumns.length ? ` Kolom tambahan nasabah: ${r.extraColumns.join(', ')}.` : '')
     + (r.newTypes.divisi.length ? ` Divisi baru: ${r.newTypes.divisi.join(', ')}.` : '')
     + (r.newTypes.jabatan.length ? ` Jabatan baru: ${r.newTypes.jabatan.join(', ')}.` : '')

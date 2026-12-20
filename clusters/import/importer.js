@@ -44,6 +44,7 @@ class Chunk {
   newCustomers = new Set();
   changedCustomers = new Set();
   newRecords = [];
+  withoutGram = 0;       // new trades of unknown weight
   audit = [];            // { action, entity, row, payload() }: ids are only known once the rows are written
 
   constructor(ctx) { this.ctx = ctx; }
@@ -103,7 +104,7 @@ class Chunk {
     const isNew = !row;
     const user = isNew ? transactions.buildUser(profile, actor, waktu) : null;
     const extra = isNew ? null : transactions.addMissingColumns(row, profile.data_tambahan);
-    const record = jenis_aktivitas === 'HANYA_DAFTAR' ? null : transactions.buildRecord({ user_id: 1, jenis_aktivitas, gramasi, nominal });
+    const record = jenis_aktivitas === 'HANYA_DAFTAR' ? null : transactions.buildRecord({ user_id: 1, jenis_aktivitas, gramasi, nominal }, { allowUnknownGram: true });
     // 2. apply
     if (isNew) {
       row = user.row;
@@ -131,6 +132,7 @@ class Chunk {
     const entry = { user: row, ...record, waktu_transaksi: waktu ?? nowIso(), request_id: requestId };
     if (row.id && this.ledger.has(ledgerKey(row.id, entry))) return extra ? 'updated' : 'skipped';
     this.newRecords.push(entry);
+    if (!record.gramasi) this.withoutGram++;
     row[transactions.FLAG_OF[jenis_aktivitas]] = 1;
     this.#touch(row);
     this.#log(jenis_aktivitas, 'gold_transactions', entry, () => ({ ...record, user_id: row.id }));
@@ -192,6 +194,7 @@ export async function runImport(buffer, { commit = false, actor, requestId = nul
     ignoredColumns: [], extraColumns: [],
     clusters: Object.fromEntries(Object.keys(CATEGORIES).map((c) => [c, { inserted: 0, updated: 0, skipped: 0, failed: 0, categories: {} }])),
     newTypes: { divisi: [], jabatan: [] }, // values not in the data before, added by this import
+    withoutGram: 0, // new trades stored without a weight: many of them may mean a misnamed column
     unclassified: 0, errors: [],
   };
   const report = (row, cluster, reason) => {
@@ -235,6 +238,7 @@ export async function runImport(buffer, { commit = false, actor, requestId = nul
           report(row, item.cluster, Array.isArray(err.details) ? err.details.join('; ') : err.message);
         }
       }
+      result.withoutGram += chunk.withoutGram;
       await chunk.write();
     }
     if (!commit) throw ROLLBACK;

@@ -8,7 +8,7 @@ COPY config ./config
 COPY dashboard ./dashboard
 COPY gateway ./gateway
 COPY shared ./shared
-COPY scripts/pulihkan-cadangan.js ./scripts/
+COPY scripts/pulihkan-cadangan.js scripts/koreksi-gramasi.js ./scripts/
 RUN mkdir -p /data && chown -R node:node /app /data
 USER node
 # DATABASE_URL (PostgreSQL) must be set at run time. /data keeps the encryption keys and policies.

@@ -354,3 +354,50 @@ test('an export can be imported again', async () => {
   assert.equal(r.clusters.karyawan.inserted, before.length);
   assert.deepEqual(await rows(), before);
 });
+
+test('trades of unknown weight: import stores 0, the API still requires a weight, 0.001 g fallbacks are corrected', async () => {
+  const tx = await import('../clusters/handlers/transactionRepo.js');
+  const { exportData } = await import('../clusters/import/exporter.js');
+  const { fixFallbackGram } = await import('../clusters/fixGram.js');
+  const call = (method, segments, body, query = '') => tx.handle({ method, segments, body, actor, query: new URLSearchParams(query) });
+  const trade = (gramasi, nominal, day) => ({
+    nama: 'Tanpa Berat', no_telepon: '081500000001', kota: 'Kota Berat', kecamatan: 'Satu',
+    jenis_transaksi: 'jual', gramasi, nominal, tanggal: `2026-03-0${day}`,
+  });
+  const load = (rows) => runImport(Buffer.from(JSON.stringify(rows)), { actor, commit: true });
+  const totals = () => get(`SELECT (SELECT SUM(gramasi) FROM rollup_ledger) AS rollup, (SELECT SUM(gramasi) FROM gold_transactions) AS ledger`);
+
+  const blank = [trade(null, 5_000_000, 1), trade('', 6_000_000, 2), trade(0, 7_000_000, 3)];
+  const first = await load([...blank, trade('abc', 8_000_000, 4), trade(-1, 8_000_000, 4)]);
+  assert.deepEqual([first.clusters.transactions.inserted, first.clusters.transactions.failed, first.withoutGram], [3, 2, 3]);
+  const again = await load(blank);
+  assert.deepEqual([again.clusters.transactions.skipped, again.withoutGram], [3, 0]);
+  const { data } = await call('GET', ['records'], undefined, 'kota_kabupaten=Kota Berat&jenis_aktivitas=JUAL_EMAS');
+  assert.deepEqual(data.map((r) => [r.gramasi, r.harga_per_gram]), [[0, null], [0, null], [0, null]]);
+  const exported = await runImport(Buffer.from(JSON.stringify(await exportData('transaksi', { sensitive: true }))), { actor });
+  assert.deepEqual([exported.clusters.transactions.inserted, exported.clusters.transactions.failed], [0, 0]);
+
+  const user_id = data[0].user_id;
+  for (const gramasi of [undefined, null, 0]) {
+    await assert.rejects(call('POST', ['records'], { user_id, jenis_aktivitas: 'JUAL_EMAS', gramasi, nominal: 5 }), { status: 422 });
+  }
+
+  // Fallback rows of the old export; the cheap one may be real.
+  await load([trade(0.001, 39_505_860, 5), trade(0.001, 12_000_000, 6), trade(0.001, 2_500, 7), trade(2, 5_000_000, 8)]);
+  const before = await totals();
+  const preview = await fixFallbackGram();
+  assert.deepEqual(preview, { dikoreksi: 2, dilewati_nominal_kecil: 1, sudah_ada_versi_tanpa_berat: 0, cadangan: null });
+  assert.deepEqual(await totals(), before, 'dry run changes nothing');
+
+  const done = await fixFallbackGram({ dryRun: false, actor });
+  assert.equal(done.dikoreksi, 2);
+  const after = await totals();
+  assert.equal(after.rollup, after.ledger);
+  assert.equal(Math.round((before.ledger - after.ledger) * 1000), 2);
+  assert.equal((await get(`SELECT COUNT(*) AS n FROM ${done.cadangan}.gold_transactions WHERE gramasi = 0.001`)).n, 3);
+  await assert.rejects(run('UPDATE gold_transactions SET gramasi = 1'), /append-only/);
+  assert.ok((await verifyAuditChain()).valid);
+  assert.equal((await fixFallbackGram({ dryRun: false, actor })).cadangan, null, 'second run has nothing to do');
+  // The corrected export file now matches what is stored.
+  assert.equal((await load([trade(null, 39_505_860, 5), trade(null, 12_000_000, 6)])).clusters.transactions.skipped, 2);
+});

@@ -398,6 +398,8 @@ Berkas besar butuh waktu dan memori: pada pengujian lokal, 100 ribu baris nasaba
 - **Pratinjau** menjalankan impor lalu membatalkannya (rollback), jadi tidak ada yang tersimpan sampai tombol impor ditekan.
 - Validasi, enkripsi, dan audit trail sama dengan input manual. NIP, nomor telepon, dan transaksi yang sudah ada dilewati (tidak ditimpa).
 - Transaksi jual/beli wajib punya tanggal dan nomor telepon pada baris yang sama (tidak ada penggabungan antar-tabel).
+- Gramasi jual/beli boleh kosong atau 0 bila sumbernya tidak mencatat berat: disimpan sebagai 0 (tidak diketahui), dan jumlahnya disebut di hasil impor (`withoutGram`). Di tabel dashboard, gramasi kosong, 0, atau 0,001 tampil `–` dan kolom Harga/gram menampilkan nominal transaksinya. Jangan mengisi angka pengganti seperti 0,001. Input manual dan `POST /records` tetap wajib > 0.
+- Data lama yang telanjur berisi 0,001 g: `node scripts/koreksi-gramasi.js` menghitung, `node scripts/koreksi-gramasi.js --jalankan` membuat cadangan lalu mengoreksi. Jalankan **sebelum** mengimpor ulang berkas yang gramasinya sudah dikosongkan, karena gramasi ikut menentukan transaksi yang sama.
 
 ### Tarik dari API aplikasi lain
 
