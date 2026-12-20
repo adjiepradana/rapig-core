@@ -156,13 +156,21 @@ export async function pullApi({ url, headers, path = '', pageParam = '' }) {
     previous = current;
     for (const record of list) records.push(record);
 
-    const link = pageParam ? null : nextLink(res.headers, doc);
-    const hasOffsetNext = !pageParam && !link && typeof doc?.total === 'number' && typeof doc?.offset === 'number'
+    const meta = doc?.meta;
+    const hasMetaPage = meta && typeof meta.current_page === 'number' && typeof meta.last_page === 'number';
+    if (hasMetaPage && meta.current_page >= meta.last_page) return done(records, pages, source);
+    const hasMetaNext = hasMetaPage && list.length > 0 && meta.current_page < meta.last_page;
+
+    const link = pageParam || hasMetaNext ? null : nextLink(res.headers, doc);
+    const hasOffsetNext = !pageParam && !hasMetaNext && !link && typeof doc?.total === 'number' && typeof doc?.offset === 'number'
       && list.length > 0 && doc.offset > prevOffset && doc.offset + list.length < doc.total;
-    if (!pageParam && !link && !hasOffsetNext) return done(records, pages, source);
+    if (!pageParam && !hasMetaNext && !link && !hasOffsetNext) return done(records, pages, source);
     if (pages >= MAX_PAGES) throw new PullError(`lebih dari ${MAX_PAGES} halaman; perbesar jumlah data per halaman`);
-    if (pageParam) next.searchParams.set(pageParam, ++page);
-    else if (hasOffsetNext) {
+    if (pageParam || hasMetaNext) {
+      const param = pageParam || 'page';
+      page = hasMetaNext ? meta.current_page + 1 : page + 1;
+      next.searchParams.set(param, String(page));
+    } else if (hasOffsetNext) {
       prevOffset = doc.offset;
       const url2 = new URL(next.href);
       url2.searchParams.set('offset', String(doc.offset + list.length));

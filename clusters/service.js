@@ -9,6 +9,7 @@ import { MAX_IMPORT_BYTES } from '../shared/limits.js';
 import { HttpError } from './handlers/common.js';
 import * as karyawan from './handlers/karyawanRepo.js';
 import * as transactions from './handlers/transactionRepo.js';
+import * as outlets from './handlers/outletsRepo.js';
 import { runImport } from './import/importer.js';
 import { exportData } from './import/exporter.js';
 import { clearData } from './clear.js';
@@ -17,7 +18,7 @@ import * as nasabah from './handlers/nasabahRepo.js';
 const HOST = process.env.CLUSTER_HOST || '127.0.0.1';
 const PORT = Number(process.env.CLUSTER_PORT || 9001);
 const MAX_BODY = 2 * 1024 * 1024;
-const REPOS = { karyawan, transactions };
+const REPOS = { karyawan, transactions, outlets };
 
 const tokenDigest = createHash('sha256').update(getSecrets().internalToken).digest();
 function authorizedInternal(req) {
@@ -127,6 +128,7 @@ const server = http.createServer(async (req, res) => {
         try { mapping = JSON.parse(url.searchParams.get('map') || 'null'); } catch { throw new HttpError(400, 'INVALID_MAPPING', 'map must be JSON'); }
         return send(res, 200, await runImport(buffer, {
           mapping,
+          target: url.searchParams.get('target') || null,
           commit: url.searchParams.get('commit') === '1',
           actor: actorFrom(req),
           requestId: req.headers['x-request-id'] || `import-${Date.now()}`,

@@ -2,7 +2,20 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { POLICIES_PATH } from './secrets.js';
 
-export const CLUSTERS = ['karyawan', 'transactions'];
+export const CLUSTERS = ['karyawan', 'transactions', 'outlets'];
+const DEFAULT_OUTLETS_POLICY = {
+  enabled: true,
+  timeoutMs: 5000,
+  maxUploadBytes: 1048576,
+  ingressBytesPerSec: 0,
+  bandwidthBytesPerSec: 0,
+  operatingHours: { enabled: false, start: '00:00', end: '24:00' },
+  ipWhitelist: [],
+  auth: ['apikey', 'jwt'],
+  requireNonce: true,
+  rateLimit: { windowMs: 60000, max: 600 },
+  ipWhitelistJwt: [],
+};
 const AUTH_METHODS = ['apikey', 'jwt'];
 const HHMM = /^([01]\d|2[0-4]):([0-5]\d)$/;
 
@@ -68,17 +81,23 @@ export function validatePolicies(input) {
  * the IP whitelist that protected head office data now applies to signed-in users, who are the ones that can read it.
  */
 export function upgradePolicies(p) {
-  const { frontoffice: fo, backoffice: bo, ...rest } = p?.clusters ?? {};
-  if (!fo || !bo || rest.karyawan) return p;
-  const karyawan = {
-    ...fo,
-    timeoutMs: Math.max(fo.timeoutMs, bo.timeoutMs),
-    maxUploadBytes: Math.max(fo.maxUploadBytes, bo.maxUploadBytes),
-    ipWhitelistJwt: bo.ipWhitelist,
-    auth: [...new Set([...fo.auth, ...bo.auth])],
-    requireNonce: fo.requireNonce || bo.requireNonce,
-  };
-  return { ...p, clusters: { karyawan, ...rest } };
+  let next = p;
+  const { frontoffice: fo, backoffice: bo, ...rest } = next?.clusters ?? {};
+  if (fo && bo && !rest.karyawan) {
+    const karyawan = {
+      ...fo,
+      timeoutMs: Math.max(fo.timeoutMs, bo.timeoutMs),
+      maxUploadBytes: Math.max(fo.maxUploadBytes, bo.maxUploadBytes),
+      ipWhitelistJwt: bo.ipWhitelist,
+      auth: [...new Set([...fo.auth, ...bo.auth])],
+      requireNonce: fo.requireNonce || bo.requireNonce,
+    };
+    next = { ...next, clusters: { karyawan, ...rest } };
+  }
+  if (next?.clusters && !next.clusters.outlets) {
+    next = { ...next, clusters: { ...next.clusters, outlets: structuredClone(DEFAULT_OUTLETS_POLICY) } };
+  }
+  return next;
 }
 
 export function loadPolicies(path = POLICIES_PATH) {

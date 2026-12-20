@@ -62,6 +62,29 @@
         "max": 600
       },
       "ipWhitelistJwt": []
+    },
+    "outlets": {
+      "enabled": true,
+      "timeoutMs": 5000,
+      "maxUploadBytes": 1048576,
+      "ingressBytesPerSec": 0,
+      "bandwidthBytesPerSec": 0,
+      "operatingHours": {
+        "enabled": false,
+        "start": "00:00",
+        "end": "24:00"
+      },
+      "ipWhitelist": [],
+      "auth": [
+        "apikey",
+        "jwt"
+      ],
+      "requireNonce": true,
+      "rateLimit": {
+        "windowMs": 60000,
+        "max": 600
+      },
+      "ipWhitelistJwt": []
     }
   }
 }
