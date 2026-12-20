@@ -13,8 +13,10 @@ import * as outlets from './handlers/outletsRepo.js';
 import * as customer_services from './handlers/customerServicesRepo.js';
 import * as monitoring_cs from './handlers/monitoringCsRepo.js';
 import * as products from './handlers/productsRepo.js';
+import * as lms from './handlers/lmsRepo.js';
 import * as compatV1 from './handlers/compatV1Repo.js';
 import { getSyncStatus, testMoncsConnection, runMoncsSync, resetSyncCursor, listCutoffs, upsertCutoff, deleteCutoff, startMoncsScheduler } from './sync/moncsSync.js';
+import { getLmsStatus, runLmsSync } from './sync/ionbitLmsSync.js';
 import { runImport } from './import/importer.js';
 import { exportData } from './import/exporter.js';
 import { clearData } from './clear.js';
@@ -23,7 +25,7 @@ import * as nasabah from './handlers/nasabahRepo.js';
 const HOST = process.env.CLUSTER_HOST || '127.0.0.1';
 const PORT = Number(process.env.CLUSTER_PORT || 9001);
 const MAX_BODY = 2 * 1024 * 1024;
-const REPOS = { karyawan, transactions, outlets, customer_services, monitoring_cs, products };
+const REPOS = { karyawan, transactions, outlets, customer_services, monitoring_cs, products, lms };
 
 const tokenDigest = createHash('sha256').update(getSecrets().internalToken).digest();
 function authorizedInternal(req) {
@@ -164,6 +166,13 @@ const server = http.createServer(async (req, res) => {
       }
       if (rest[0] === 'compat' && rest[1] === 'v1') {
         return send(res, 200, await compatV1.handle({ method: req.method, segments: rest.slice(2), query: url.searchParams }), startedAt);
+      }
+      if (rest.join('/') === 'lms/status' && req.method === 'GET') {
+        return send(res, 200, await getLmsStatus(), startedAt);
+      }
+      if (rest.join('/') === 'lms/sync' && req.method === 'POST') {
+        const body = await readJson(req);
+        return send(res, 200, await runLmsSync(body || {}), startedAt);
       }
       if (rest[0] === 'moncs' && rest[1] === 'cutoffs' && rest[2] && req.method === 'DELETE') {
         const ok = await deleteCutoff(rest[2]);

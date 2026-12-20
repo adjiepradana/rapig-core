@@ -186,6 +186,12 @@ async function list(query, actor) {
     clauses.push('outlet_external_id = :outlet_external_id');
     params.outlet_external_id = outletId;
   }
+  const hasOutlet = query.get('has_outlet');
+  if (hasOutlet === '1' || hasOutlet === 'true') {
+    clauses.push("(outlet_external_id IS NOT NULL OR (outlet_name IS NOT NULL AND outlet_name <> ''))");
+  } else if (hasOutlet === '0' || hasOutlet === 'false') {
+    clauses.push("(outlet_external_id IS NULL AND (outlet_name IS NULL OR outlet_name = ''))");
+  }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const { limit, offset } = parseListPaging(query);
   const { n: total } = await get(`SELECT COUNT(*) AS n FROM customer_services ${where}`, params);
@@ -208,7 +214,9 @@ async function stats() {
   return get(
     `SELECT COUNT(*) AS total,
             COUNT(*) FILTER (WHERE status_aktif = 1) AS aktif,
-            COUNT(*) FILTER (WHERE outlet_external_id IS NOT NULL) AS "linkedOutlet",
+            COUNT(*) FILTER (WHERE outlet_external_id IS NOT NULL OR (outlet_name IS NOT NULL AND outlet_name <> '')) AS "linkedOutlet",
+            COUNT(*) FILTER (WHERE outlet_external_id IS NULL AND (outlet_name IS NULL OR outlet_name = '')) AS "withoutOutlet",
+            COUNT(*) FILTER (WHERE email IS NULL OR email = '') AS "withoutEmail",
             COUNT(*) FILTER (WHERE moncs_staff_id IS NOT NULL) AS "linkedMoncs"
      FROM customer_services`,
   );

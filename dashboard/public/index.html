@@ -31,7 +31,9 @@
         <button data-tab="transactions"><span class="icon" aria-hidden="true">&#xf51e;</span>Transaksi</button>
         <button data-tab="nasabah"><span class="icon" aria-hidden="true">&#xf0c0;</span>Nasabah</button>
         <button data-tab="outlets"><span class="icon" aria-hidden="true">&#xf5a0;</span>Outlet</button>
+        <button data-tab="cs"><span class="icon" aria-hidden="true">&#xf508;</span>Customer Service</button>
         <button data-tab="products"><span class="icon" aria-hidden="true">&#xf51e;</span>Produk</button>
+        <button data-tab="lms"><span class="icon" aria-hidden="true">&#xf625;</span>LMS</button>
         <button data-tab="moncs"><span class="icon" aria-hidden="true">&#xf1de;</span>Monitoring CS</button>
         <button data-tab="wilayah"><span class="icon" aria-hidden="true">&#xf5a0;</span>Wilayah</button>
         <button data-tab="access"><span class="icon" aria-hidden="true">&#xf084;</span>Akses</button>
@@ -217,10 +219,25 @@
       <section data-panel="outlets" hidden>
         <header class="page-head"><h1>Outlet</h1><span class="muted">master outlet cabang (read-only untuk API key CRM, buka 24 jam)</span></header>
         <div id="ot-kpis" class="grid-4"></div>
+        <div class="card">
+          <div class="row-between">
+            <h3>Klasifikasi outlet berdasarkan sumber data</h3>
+            <button class="btn small" type="button" id="ot-class-reset">Tampilkan semua</button>
+          </div>
+          <div class="table-wrap"><table id="ot-class-table"></table></div>
+        </div>
         <form class="card filters" id="ot-filters">
           <input name="q" placeholder="Cari nama / telepon / alamat">
           <input name="province" placeholder="Provinsi" list="dl-provinsi">
           <input name="city_id" type="number" min="1" placeholder="ID kota">
+          <select name="source_type" aria-label="Klasifikasi">
+            <option value="">Semua klasifikasi</option>
+            <option value="linked">Ter-link (Ionbit + Monitoring CS)</option>
+            <option value="ionbit_only">Hanya Ionbit (belum ter-link)</option>
+            <option value="moncs_only">Hanya Monitoring CS (tanpa ID Ionbit)</option>
+            <option value="non_store">Non-toko / Kanal online</option>
+            <option value="manual">Input manual</option>
+          </select>
           <select name="status_aktif" aria-label="Status"><option value="">Semua status</option><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
           <button class="btn primary">Terapkan</button>
           <button class="btn" type="button" id="ot-import">Tarik dari API</button>
@@ -255,6 +272,49 @@
         <details class="card" id="ot-unmatched-card" hidden>
           <summary id="ot-unmatched-summary">Cabang karyawan belum ada di master Outlet</summary>
           <div class="table-wrap"><table id="ot-unmatched-table"></table></div>
+        </details>
+      </section>
+
+      <!-- Customer Service -->
+      <section data-panel="cs" hidden>
+        <header class="page-head"><h1>Customer Service</h1><span class="muted">master CS dari CRM IONBIT (read-only untuk API key, buka 24 jam)</span></header>
+        <div id="cs-kpis" class="grid-4"></div>
+        <form class="card filters" id="cs-filters">
+          <input name="q" placeholder="Cari nama / email / NIP">
+          <input name="email" placeholder="Email exact">
+          <input name="outlet_id" placeholder="ID outlet Ionbit">
+          <select name="has_outlet" aria-label="Relasi outlet">
+            <option value="">Semua relasi outlet</option>
+            <option value="1">Ter-link outlet</option>
+            <option value="0">Tanpa outlet</option>
+          </select>
+          <select name="status_aktif" aria-label="Status"><option value="">Semua status</option><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
+          <button class="btn primary">Terapkan</button>
+          <button class="btn" type="button" id="cs-import">Tarik dari API</button>
+        </form>
+        <div class="card">
+          <h3>Daftar customer service</h3>
+          <div class="table-wrap"><table id="cs-table"></table></div>
+          <div class="pager" id="cs-pager"></div>
+        </div>
+        <div id="cs-detail" class="card" hidden>
+          <div class="row-between">
+            <h3 id="cs-detail-title">Detail customer service</h3>
+            <button class="btn small" type="button" id="cs-detail-close">Tutup</button>
+          </div>
+          <div id="cs-detail-body"></div>
+        </div>
+        <details class="card">
+          <summary>Tambah customer service manual</summary>
+          <form id="cs-create" class="form-grid">
+            <label>External ID (Ionbit) <input name="external_id" placeholder="opsional"></label>
+            <label>Nama <input name="name" required></label>
+            <label>Email <input name="email" type="email"></label>
+            <label>NIP <input name="nip"></label>
+            <label>ID outlet (Ionbit) <input name="outlet_external_id"></label>
+            <label>Nama outlet <input name="outlet_name"></label>
+            <div class="actions"><button class="btn primary">Simpan CS</button></div>
+          </form>
         </details>
       </section>
 
@@ -301,6 +361,65 @@
             <div class="actions"><button class="btn primary">Simpan produk</button></div>
           </form>
         </details>
+      </section>
+
+      <!-- LMS -->
+      <section data-panel="lms" hidden>
+        <header class="page-head"><h1>LMS (Arsip KPI CS Ionbit)</h1><span class="muted">read-only snapshot performa CS &amp; transaksi KPI dari Ionbit API v1</span></header>
+        <div class="card">
+          <h3>Sinkronisasi LMS dari Ionbit</h3>
+          <p class="muted" id="lms-config-info">memuat…</p>
+          <form class="filters" id="lms-sync-form">
+            <select name="kind" aria-label="Jenis data LMS">
+              <option value="all">Semua (KPI + Leaderboard + Transaksi)</option>
+              <option value="dashboard_statistics">Dashboard statistics</option>
+              <option value="app_download">App download</option>
+              <option value="google_review">Google review</option>
+              <option value="combined">Combined KPI</option>
+              <option value="leaderboard">Leaderboard</option>
+              <option value="transactions">Transaksi LMS</option>
+            </select>
+            <select name="range_date" aria-label="Rentang tanggal">
+              <option value="this_month">Bulan ini</option>
+              <option value="last_month">Bulan lalu</option>
+              <option value="last_30">30 hari terakhir</option>
+              <option value="this_year">Tahun ini</option>
+              <option value="all_time">Semua data</option>
+              <option value="custom">Custom (isi tanggal)</option>
+            </select>
+            <input name="start_date" type="date" aria-label="Tanggal mulai">
+            <input name="end_date" type="date" aria-label="Tanggal selesai">
+            <select name="model_type" aria-label="Model leaderboard">
+              <option value="">Model default CRM</option>
+              <option value="1">1 — Quality %</option>
+              <option value="2">2 — Volume Points</option>
+              <option value="3">3 — Hybrid</option>
+              <option value="4">4 — Weighted Average</option>
+            </select>
+            <button class="btn primary" id="lms-sync-btn">Sync LMS</button>
+          </form>
+        </div>
+        <div id="lms-kpis" class="grid-4"></div>
+        <div class="card">
+          <h3>Leaderboard CS</h3>
+          <div class="table-wrap"><table id="lms-leaderboard-table"></table></div>
+        </div>
+        <div class="card">
+          <h3>Snapshot tersimpan</h3>
+          <div class="table-wrap"><table id="lms-snapshots-table"></table></div>
+        </div>
+        <div class="card">
+          <h3>Transaksi LMS</h3>
+          <form class="filters" id="lms-tx-filters">
+            <input name="q" placeholder="Cari nota / customer / CS">
+            <input name="outlet_id" placeholder="ID outlet Ionbit">
+            <select name="download" aria-label="App download"><option value="">Semua download app</option><option value="true">Sudah download</option><option value="false">Belum download</option></select>
+            <select name="review" aria-label="Google review"><option value="">Semua review Maps</option><option value="true">Sudah review</option><option value="false">Belum review</option></select>
+            <button class="btn primary">Terapkan</button>
+          </form>
+          <div class="table-wrap"><table id="lms-tx-table"></table></div>
+          <div class="pager" id="lms-tx-pager"></div>
+        </div>
       </section>
 
       <!-- Monitoring CS -->
@@ -528,6 +647,7 @@
               <label class="check"><input type="checkbox" name="scopes" value="customer_services"> customer_services</label>
               <label class="check"><input type="checkbox" name="scopes" value="monitoring_cs"> monitoring_cs</label>
               <label class="check"><input type="checkbox" name="scopes" value="products"> products</label>
+              <label class="check"><input type="checkbox" name="scopes" value="lms"> lms</label>
             </fieldset>
             <div class="actions"><button class="btn primary">Buat kunci</button></div>
           </form>
@@ -570,7 +690,7 @@
           <div class="row-between"><h3>Audit log</h3>
             <form id="audit-filters" class="filters-inline">
               <select name="category"><option value="">Semua kategori</option><option value="gateway">gateway</option><option value="admin">admin</option><option value="auth">auth</option></select>
-              <select name="cluster"><option value="">Semua data</option><option>karyawan</option><option>transactions</option><option>outlets</option><option>customer_services</option><option>monitoring_cs</option><option>products</option></select>
+              <select name="cluster"><option value="">Semua data</option><option>karyawan</option><option>transactions</option><option>outlets</option><option>customer_services</option><option>monitoring_cs</option><option>products</option><option>lms</option></select>
               <label class="check"><input type="checkbox" name="errors" value="1"> status ≥ 400</label>
               <button class="btn">Muat</button>
             </form>
