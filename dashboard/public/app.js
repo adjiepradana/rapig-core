@@ -1,10 +1,10 @@
 // rapig-core Control Plane — vanilla ES modules, fetch API + EventSource. No framework.
 // All untrusted data is inserted with textContent (never innerHTML).
 
-const CLUSTERS = ['karyawan', 'transactions', 'outlets', 'customer_services', 'monitoring_cs', 'products'];
-const CLUSTER_LABEL = { karyawan: 'Karyawan', transactions: 'Transaksi', outlets: 'Outlet', customer_services: 'Customer Service', monitoring_cs: 'Monitoring CS', products: 'Produk' };
-const SERIES_VAR = { karyawan: '--series-1', transactions: '--series-3', outlets: '--series-2', customer_services: '--series-4', monitoring_cs: '--series-5', products: '--series-6' };
-const SWATCH = { karyawan: 's1', transactions: 's3', outlets: 's2', customer_services: 's4', monitoring_cs: 's5', products: 's6' };
+const CLUSTERS = ['karyawan', 'transactions', 'outlets', 'customer_services', 'monitoring_cs', 'products', 'lms'];
+const CLUSTER_LABEL = { karyawan: 'Karyawan', transactions: 'Transaksi', outlets: 'Outlet', customer_services: 'Customer Service', monitoring_cs: 'Monitoring CS', products: 'Produk', lms: 'LMS' };
+const SERIES_VAR = { karyawan: '--series-1', transactions: '--series-3', outlets: '--series-2', customer_services: '--series-4', monitoring_cs: '--series-5', products: '--series-6', lms: '--series-7' };
+const SWATCH = { karyawan: 's1', transactions: 's3', outlets: 's2', customer_services: 's4', monitoring_cs: 's5', products: 's6', lms: 's7' };
 const AKTIVITAS_LABEL = { JUAL_EMAS: 'Jual emas', BELI_EMAS: 'Beli emas', HANYA_DAFTAR: 'Hanya daftar' };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -764,19 +764,46 @@ async function loadNasabah() {
 
 /* ------------------------------------------------------------------ outlets */
 
+const OUTLET_SOURCE_META = {
+  linked: { label: 'Ter-link', pill: 'status-up', source: 'Ionbit + Monitoring CS', desc: 'Cabang resmi — ID cocok di kedua sistem' },
+  ionbit_only: { label: 'Hanya Ionbit', pill: 'status-warn', source: 'Ionbit saja', desc: 'Outlet toko di Ionbit yang belum tertaut ke Monitoring CS' },
+  moncs_only: { label: 'Hanya Monitoring CS', pill: 'status-warn', source: 'Monitoring CS saja', desc: 'Cabang di Monitoring CS tanpa crm_outlet_id Ionbit' },
+  non_store: { label: 'Non-toko', pill: 'status-down', source: 'Ionbit saja', desc: 'Kanal online / sistem (Shopee, TikTok, Event, App REI, Admin Sistem)' },
+  manual: { label: 'Manual', pill: '', source: 'Dashboard', desc: 'Ditambahkan manual tanpa ID sumber' },
+};
+
 const otState = { filters: {}, offset: 0, limit: 25 };
 async function loadOutlets() {
   const [list, st] = await Promise.all([
     api('GET', `/api/data/outlets?${qs({ ...otState.filters, limit: otState.limit, offset: otState.offset })}`),
     api('GET', '/api/data/outlets/stats'),
   ]);
+  const bs = st.bySource ?? {};
   $('#ot-kpis').replaceChildren(
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total outlet')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.aktif)), h('span', {}, 'Outlet aktif')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.provinsiCount)), h('span', {}, 'Provinsi')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.unmatchedCabangCount)), h('span', {}, 'Cabang belum ter-mapping')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total baris outlet')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(bs.linked ?? 0)), h('span', {}, 'Ter-link (toko resmi)')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum((bs.ionbit_only ?? 0) + (bs.moncs_only ?? 0))), h('span', {}, 'Perlu ditautkan')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(bs.non_store ?? 0)), h('span', {}, 'Non-toko / online')),
   );
+  const pickSource = (sourceType) => () => {
+    const form = $('#ot-filters');
+    form.elements.source_type.value = sourceType;
+    otState.filters = formObj(form);
+    otState.offset = 0;
+    loadOutlets().catch(fail);
+  };
+  const classRows = ['linked', 'ionbit_only', 'moncs_only', 'non_store', 'manual']
+    .filter((k) => k !== 'manual' || (bs.manual ?? 0) > 0)
+    .map((k) => ({ key: k, count: bs[k] ?? 0, ...OUTLET_SOURCE_META[k] }));
+  renderTable($('#ot-class-table'), [
+    { label: 'Klasifikasi', fmt: (r) => h('span', { class: `pill ${r.pill}` }, r.label) },
+    { label: 'Jumlah', num: true, fmt: (r) => fmtNum(r.count) },
+    { label: 'Sumber', key: 'source' },
+    { label: 'Keterangan', key: 'desc', wrap: true },
+    { label: '', fmt: (r) => (r.count ? h('button', { class: 'btn small', type: 'button', onclick: pickSource(r.key) }, otState.filters.source_type === r.key ? 'Aktif' : 'Lihat') : '–') },
+  ], classRows);
   renderTable($('#ot-table'), [
+    { label: 'Klasifikasi', fmt: (r) => { const m = OUTLET_SOURCE_META[r.source_type] ?? OUTLET_SOURCE_META.manual; return h('span', { class: `pill ${m.pill}` }, m.label); } },
     { label: 'ID CRM', key: 'external_id' },
     { label: 'Kode', key: 'code' },
     { label: 'Nama outlet', fmt: (r) => h('button', { class: 'link', onclick: () => openOutletDetail(r.id) }, r.name) },
@@ -845,6 +872,56 @@ async function openOutletDetail(id) {
   } catch (err) { fail(err); }
 }
 
+/* ------------------------------------------------------------------ customer services */
+
+const csState = { filters: {}, offset: 0, limit: 25 };
+async function loadCustomerServices() {
+  const [list, st] = await Promise.all([
+    api('GET', `/api/data/customer_services?${qs({ ...csState.filters, limit: csState.limit, offset: csState.offset })}`),
+    api('GET', '/api/data/customer_services/stats'),
+  ]);
+  $('#cs-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total CS')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.aktif)), h('span', {}, 'CS aktif')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.linkedOutlet)), h('span', {}, 'Ter-link outlet')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.withoutOutlet)), h('span', {}, `Tanpa outlet (${fmtNum(st.withoutEmail)} tanpa email)`)),
+  );
+  renderTable($('#cs-table'), [
+    { label: 'ID Ionbit', key: 'external_id' },
+    { label: 'Nama', fmt: (r) => h('button', { class: 'link', onclick: () => openCustomerServiceDetail(r.id) }, r.name) },
+    { label: 'Email', key: 'email' },
+    { label: 'NIP', key: 'nip' },
+    { label: 'Outlet', fmt: (r) => r.outlet?.name ? r.outlet.name : h('span', { class: 'pill status-warn' }, 'tanpa outlet') },
+    { label: 'ID Outlet', fmt: (r) => r.outlet?.id ?? '–' },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-down'}` }, r.status_aktif ? 'aktif' : 'nonaktif') },
+  ], list.data);
+  renderPager($('#cs-pager'), list, (o) => { csState.offset = o; loadCustomerServices().catch(fail); });
+}
+
+async function openCustomerServiceDetail(id) {
+  try {
+    const { data: c } = await api('GET', `/api/data/customer_services/${id}`);
+    $('#cs-detail-title').textContent = c.name;
+    $('#cs-detail-body').replaceChildren(
+      h('p', { class: 'muted' }, `ID Ionbit: ${c.external_id ?? '–'} · MonCS Staff ID: ${c.moncs_staff_id ?? '–'} · NIP: ${c.nip ?? '–'} · Email: ${c.email ?? '–'}`),
+      h('p', { class: 'muted' }, `Outlet: ${c.outlet?.name ?? 'tanpa outlet'} (ID: ${c.outlet?.id ?? '–'}) · Karyawan ID: ${c.karyawan_id ?? '–'} · Dibuat di CRM: ${fmtTime(c.crm_created_at)}`),
+      h('div', { class: 'actions' },
+        h('button', {
+          class: 'btn small',
+          type: 'button',
+          onclick: async () => {
+            await api('PATCH', `/api/data/customer_services/${c.id}`, { status_aktif: c.status_aktif ? 0 : 1 });
+            toast(c.status_aktif ? 'CS dinonaktifkan' : 'CS diaktifkan');
+            openCustomerServiceDetail(c.id);
+            loadCustomerServices().catch(fail);
+          },
+        }, c.status_aktif ? 'Nonaktifkan' : 'Aktifkan'),
+      ),
+    );
+    $('#cs-detail').hidden = false;
+  } catch (err) { fail(err); }
+}
+
 /* ------------------------------------------------------------------ products */
 
 const prState = { filters: {}, offset: 0, limit: 25 };
@@ -894,6 +971,63 @@ async function openProductDetail(id) {
     );
     $('#pr-detail').hidden = false;
   } catch (err) { fail(err); }
+}
+
+/* ------------------------------------------------------------------ LMS */
+
+const lmsTxState = { filters: {}, offset: 0, limit: 25 };
+async function loadLmsTransactions() {
+  const res = await api('GET', `/api/data/lms/transactions?${qs({ ...lmsTxState.filters, limit: lmsTxState.limit, offset: lmsTxState.offset })}`);
+  renderTable($('#lms-tx-table'), [
+    { label: 'Nota', key: 'transaction_code' },
+    { label: 'Tanggal', key: 'date' },
+    { label: 'CS', fmt: (r) => r.customer_service?.name ?? '–' },
+    { label: 'Outlet', fmt: (r) => r.outlet?.name ?? '–' },
+    { label: 'Customer', fmt: (r) => r.customer?.name ?? '–' },
+    { label: 'HP', fmt: (r) => r.customer?.phone ?? '–' },
+    { label: 'Nominal', num: true, fmt: (r) => (r.total_transaction ? fmtRp(r.total_transaction) : '–') },
+    { label: 'App', fmt: (r) => (r.customer_download_app ? h('span', { class: 'pill status-up' }, 'ya') : h('span', { class: 'pill status-warn' }, 'tidak')) },
+    { label: 'Review', fmt: (r) => (r.customer_review_google_maps ? h('span', { class: 'pill status-up' }, 'ya') : h('span', { class: 'pill status-warn' }, 'tidak')) },
+    { label: 'Rating', num: true, fmt: (r) => r.cs_rating ?? '–' },
+  ], res.data);
+  renderPager($('#lms-tx-pager'), res, (o) => { lmsTxState.offset = o; loadLmsTransactions().catch(fail); });
+}
+
+async function loadLms() {
+  const [st, dash, lb] = await Promise.all([
+    api('GET', '/api/lms/status'),
+    api('GET', '/api/data/lms/dashboard/statistics'),
+    api('GET', '/api/data/lms/leaderboard'),
+  ]);
+  $('#lms-config-info').textContent = st.configured
+    ? `Terkonfigurasi · ${st.baseUrl} · Transaksi LMS tersimpan: ${fmtNum(st.transactionsCount)}`
+    : `IONBIT_API_KEY belum diisi di .env server (${st.baseUrl})`;
+  $('#lms-sync-btn').disabled = !st.configured;
+
+  const grid = dash?.data?.grid ?? {};
+  $('#lms-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, grid.total_transaksi?.formatted_value ?? fmtNum(st.transactionsCount)), h('span', {}, grid.total_transaksi?.formatted_nominal ?? 'Total transaksi LMS')),
+    h('div', { class: 'card stat' }, h('strong', {}, grid.rating?.formatted_value ?? '–'), h('span', {}, `Kepuasan ${grid.rating?.satisfaction_rate_pct ?? '–'}%`)),
+    h('div', { class: 'card stat' }, h('strong', {}, grid.total_app_download?.formatted_value ?? '–'), h('span', {}, `Konversi ${grid.total_app_download?.conversion_rate_pct ?? '–'}%`)),
+    h('div', { class: 'card stat' }, h('strong', {}, grid.google_review?.formatted_value ?? '–'), h('span', {}, `Konversi ${grid.google_review?.conversion_rate_pct ?? '–'}%`)),
+  );
+  renderTable($('#lms-leaderboard-table'), [
+    { label: 'Rank', key: 'rank', num: true },
+    { label: 'CS', key: 'cs_name' },
+    { label: 'Outlet', fmt: (r) => r.outlet?.name ?? '–' },
+    { label: 'Skor', fmt: (r) => h('span', { class: `pill ${r.score_badge === 'success' ? 'status-up' : r.score_badge === 'danger' ? 'status-down' : 'status-warn'}` }, r.final_score_formatted ?? r.final_score) },
+    { label: 'Total tx', num: true, fmt: (r) => fmtNum(r.metrics?.total_tx) },
+    { label: 'Download %', num: true, fmt: (r) => (r.metrics?.download_rate_pct !== undefined ? `${r.metrics.download_rate_pct}%` : '–') },
+    { label: 'Review %', num: true, fmt: (r) => (r.metrics?.review_map_rate_pct !== undefined ? `${r.metrics.review_map_rate_pct}%` : '–') },
+  ], Array.isArray(lb?.data) ? lb.data : []);
+  renderTable($('#lms-snapshots-table'), [
+    { label: 'Jenis snapshot', key: 'kind' },
+    { label: 'Periode', key: 'range_key' },
+    { label: 'Model', fmt: (r) => r.model_type || '–' },
+    { label: 'Jumlah baris', num: true, fmt: (r) => fmtNum(r.row_count) },
+    { label: 'Disinkronkan', fmt: (r) => fmtTime(r.synced_at) },
+  ], st.snapshots ?? []);
+  await loadLmsTransactions();
 }
 
 /* ------------------------------------------------------------------ monitoring CS */
@@ -1221,7 +1355,7 @@ async function loadAudit() {
 const fail = (err) => toast(err.message, true);
 const loaders = {
   overview: async () => {}, policies: () => loadPolicies(true), karyawan: loadKaryawan,
-  transactions: loadTransactions, outlets: loadOutlets, products: loadProducts, moncs: loadMoncs, wilayah: async () => { if (latestAnalytics) renderAnalytics(latestAnalytics); else renderAnalytics(await api('GET', '/api/analytics')); },
+  transactions: loadTransactions, outlets: loadOutlets, cs: loadCustomerServices, products: loadProducts, lms: loadLms, moncs: loadMoncs, wilayah: async () => { if (latestAnalytics) renderAnalytics(latestAnalytics); else renderAnalytics(await api('GET', '/api/analytics')); },
   import: async () => { await refreshClear(); }, nasabah: loadNasabah, access: loadAccess, logs: async () => { renderLive(); await loadAudit(); },
 };
 
@@ -1241,6 +1375,13 @@ function bindForms() {
   $('#ns-group').addEventListener('change', () => loadNasabah().catch(fail));
   $('#ns-import').addEventListener('click', () => showTab('import'));
   $('#ot-filters').addEventListener('submit', (e) => { e.preventDefault(); otState.filters = formObj(e.target); otState.offset = 0; loadOutlets().catch(fail); });
+  $('#ot-class-reset').addEventListener('click', () => {
+    const form = $('#ot-filters');
+    form.elements.source_type.value = '';
+    otState.filters = formObj(form);
+    otState.offset = 0;
+    loadOutlets().catch(fail);
+  });
   $('#ot-import').addEventListener('click', () => {
     $('#api-form').elements.target.value = 'outlets';
     showTab('import');
@@ -1253,6 +1394,21 @@ function bindForms() {
       e.target.reset();
       toast('Outlet ditambahkan');
       await loadOutlets();
+    } catch (err) { fail(err); }
+  });
+  $('#cs-filters').addEventListener('submit', (e) => { e.preventDefault(); csState.filters = formObj(e.target); csState.offset = 0; loadCustomerServices().catch(fail); });
+  $('#cs-import').addEventListener('click', () => {
+    $('#api-form').elements.target.value = 'customer_services';
+    showTab('import');
+  });
+  $('#cs-detail-close').addEventListener('click', () => { $('#cs-detail').hidden = true; });
+  $('#cs-create').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('POST', '/api/data/customer_services', formObj(e.target));
+      e.target.reset();
+      toast('Customer Service ditambahkan');
+      await loadCustomerServices();
     } catch (err) { fail(err); }
   });
   $('#pr-filters').addEventListener('submit', (e) => { e.preventDefault(); prState.filters = formObj(e.target); prState.offset = 0; loadProducts().catch(fail); });
@@ -1270,6 +1426,18 @@ function bindForms() {
       await loadProducts();
     } catch (err) { fail(err); }
   });
+  $('#lms-sync-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('#lms-sync-btn');
+    btn.disabled = true;
+    try {
+      const r = await api('POST', '/api/lms/sync', formObj(e.target));
+      toast(r.kind === 'all' ? 'Semua data LMS berhasil disinkronkan' : `LMS ${r.kind} selesai (${fmtNum(r.row_count ?? r.totalFetched ?? 0)} baris)`);
+      await loadLms();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
+  $('#lms-tx-filters').addEventListener('submit', (e) => { e.preventDefault(); lmsTxState.filters = formObj(e.target); lmsTxState.offset = 0; loadLmsTransactions().catch(fail); });
   $('#moncs-test').addEventListener('click', async () => {
     const out = $('#moncs-test-result');
     out.textContent = 'Menguji koneksi…';

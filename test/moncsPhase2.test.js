@@ -263,8 +263,8 @@ test('v4 database upgrades cleanly to v5 and grants admin monitoring_cs scope', 
   await run('UPDATE skema SET versi = 4');
   await run("INSERT INTO admin_users (username, password_hash, role, scopes) VALUES ('v4admin', 'x', 'admin', '[\"karyawan\",\"transactions\",\"outlets\",\"customer_services\"]')");
   await initDb();
-  assert.equal(SCHEMA_VERSION, 7);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 7);
+  assert.equal(SCHEMA_VERSION, 8);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 8);
   const scopes = JSON.parse((await get("SELECT scopes FROM admin_users WHERE username = 'v4admin'")).scopes);
   assert.ok(scopes.includes('monitoring_cs'));
   const tables = await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('moncs_customers', 'moncs_google_reviews')");

@@ -27,7 +27,7 @@ const PORT = Number(process.env.GATEWAY_PORT || 8080);
 const HAS_TLS = Boolean(process.env.TLS_KEY_PATH && process.env.TLS_CERT_PATH);
 const HOST = process.env.GATEWAY_HOST || (HAS_TLS ? '0.0.0.0' : '127.0.0.1');
 const UPSTREAM = { host: process.env.CLUSTER_HOST || '127.0.0.1', port: Number(process.env.CLUSTER_PORT || 9001) };
-const ROUTE_RE = /^\/api\/(karyawan|transactions|outlets|customer_services|monitoring_cs|products)(\/[^?#]*)?$/;
+const ROUTE_RE = /^\/api\/(karyawan|transactions|outlets|customer_services|monitoring_cs|products|lms)(\/[^?#]*)?$/;
 const COMPAT_V1_RE = /^\/api\/v1\/(outlets|customer-services)$/;
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
   'transfer-encoding', 'upgrade', 'host', 'content-length']);
@@ -299,7 +299,7 @@ async function handle(req, res) {
     if (/^\/api\/(frontoffice|backoffice)(\/|$)/.test(pathname)) {
       throw new GatewayError(410, 'ENDPOINT_MERGED', 'frontoffice and backoffice are one now: use /api/karyawan/employees and /api/karyawan/stats');
     }
-    if (!m) throw new GatewayError(404, 'NOT_FOUND', 'unknown route; use /api/{karyawan|transactions|outlets|customer-services|monitoring-cs|products}/...');
+    if (!m) throw new GatewayError(404, 'NOT_FOUND', 'unknown route; use /api/{karyawan|transactions|outlets|customer-services|monitoring-cs|products|lms}/...');
     const cluster = m[1];
     const subPath = m[2] ?? '';
     // Reject dot-segments in raw *and* percent-decoded form (WHATWG URL parsers treat %2e%2e as ..)

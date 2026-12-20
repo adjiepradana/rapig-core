@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { POLICIES_PATH } from './secrets.js';
 
-export const CLUSTERS = ['karyawan', 'transactions', 'outlets', 'customer_services', 'monitoring_cs', 'products'];
+export const CLUSTERS = ['karyawan', 'transactions', 'outlets', 'customer_services', 'monitoring_cs', 'products', 'lms'];
 const DEFAULT_OPEN_READONLY_POLICY = {
   enabled: true,
   timeoutMs: 5000,
@@ -105,6 +105,9 @@ export function upgradePolicies(p) {
   }
   if (next?.clusters && !next.clusters.products) {
     next = { ...next, clusters: { ...next.clusters, products: structuredClone(DEFAULT_OPEN_READONLY_POLICY) } };
+  }
+  if (next?.clusters && !next.clusters.lms) {
+    next = { ...next, clusters: { ...next.clusters, lms: structuredClone(DEFAULT_OPEN_READONLY_POLICY) } };
   }
   return next;
 }

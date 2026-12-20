@@ -372,6 +372,17 @@ async function api(req, res, path, query, user) {
     return sendJson(res, 200, { ...out, previewId: id, pages: pulled.pages });
   }
 
+  // Ionbit LMS archive control plane (Bagian B).
+  if (a === 'lms') {
+    if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/lms/status', { actor: user.sub }));
+    if (b === 'sync' && M === 'POST') {
+      const body = await readJson(req, 8192);
+      const out = await clusterFetch('POST', '/internal/lms/sync', { body, actor: user.sub, timeoutMs: 300_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'LMS_SYNC', detail: { kind: body.kind ?? 'all', range_date: body.range_date ?? 'this_month' } });
+      return sendJson(res, 200, out);
+    }
+  }
+
   // Monitoring CS sync control plane (Fase 1: connection test, sync_state, /branches).
   if (a === 'moncs') {
     if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/moncs/status', { actor: user.sub }));

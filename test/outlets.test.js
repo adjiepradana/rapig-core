@@ -52,7 +52,7 @@ test('upgradePolicies adds outlets policy for older policies.json', () => {
   assert.equal(upgraded.clusters.outlets.operatingHours.enabled, false);
   assert.deepEqual(upgraded.clusters.outlets.auth, ['apikey', 'jwt']);
   assert.equal(loadPolicies().clusters.outlets.enabled, true);
-  assert.equal(SCHEMA_VERSION, 7);
+  assert.equal(SCHEMA_VERSION, 8);
 });
 
 test('pullApi follows meta.current_page / meta.last_page and stops on last page', async () => {
@@ -154,11 +154,19 @@ test('outlets API enforces read-only for API keys and enriches customer_services
   const detailAll = await call(outlets, 'GET', String(list.data[0].id), undefined, 'cs_divisi=all', apiKeyActor);
   assert.deepEqual(detailAll.data.customer_services.map((c) => c.name).sort(), ['Budi', 'Siti']);
 
-  // Stats flags unmatched cabang_toko for admin.
+  // Stats flags unmatched cabang_toko for admin and returns source classification breakdown.
   const st = await call(outlets, 'GET', 'stats', undefined, '', adminActor);
   assert.equal(st.total, 3);
+  assert.equal(st.bySource.ionbit_only, 3);
   assert.equal(st.unmatchedCabangCount, 1);
   assert.equal(st.unmatchedCabang[0].cabang, 'Cabang Belum Terdaftar');
+
+  // source_type filter works.
+  const filteredBySource = await call(outlets, 'GET', '', undefined, 'source_type=ionbit_only', apiKeyActor);
+  assert.equal(filteredBySource.total, 3);
+  assert.equal(filteredBySource.data[0].source_type, 'ionbit_only');
+  const filteredNone = await call(outlets, 'GET', '', undefined, 'source_type=linked', apiKeyActor);
+  assert.equal(filteredNone.total, 0);
 
   // API key cannot delete or deactivate.
   await assert.rejects(() => call(outlets, 'DELETE', String(list.data[0].id), undefined, '', apiKeyActor), { status: 403 });
@@ -173,7 +181,7 @@ test('v2 database upgrades cleanly to v5 and grants admin outlets + customer_ser
   await run('UPDATE skema SET versi = 2');
   await run("INSERT INTO admin_users (username, password_hash, role, scopes) VALUES ('oldadmin', 'x', 'admin', '[\"karyawan\",\"transactions\"]')");
   await initDb();
-  assert.equal((await get('SELECT versi FROM skema')).versi, 7);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 8);
   const scopes = JSON.parse((await get("SELECT scopes FROM admin_users WHERE username = 'oldadmin'")).scopes);
   assert.ok(scopes.includes('outlets'));
   assert.ok(scopes.includes('customer_services'));
