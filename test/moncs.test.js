@@ -209,7 +209,7 @@ test('customer_services importer (idempotent) and read-only API key access', asy
   assert.deepEqual(list.data[0].outlet, { id: 12, name: 'Outlet - Pusat' });
 
   await assert.rejects(() => call(csRepo, 'POST', '', { name: 'Hack' }, '', apiKeyActor), { status: 403 });
-  assert.equal(SCHEMA_VERSION, 8);
+  assert.equal(SCHEMA_VERSION, 10);
 });
 
 test('v3 database upgrades cleanly to v5 keeping existing outlets', async () => {
@@ -220,7 +220,7 @@ test('v3 database upgrades cleanly to v5 keeping existing outlets', async () => 
   await run('DROP TABLE moncs_google_reviews');
   await run('UPDATE skema SET versi = 3');
   await initDb();
-  assert.equal((await get('SELECT versi FROM skema')).versi, 8);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 10);
   const tables = await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('sync_state', 'customer_services', 'branch_cutoffs', 'moncs_customers', 'moncs_google_reviews')");
   assert.equal(tables.length, 5);
   assert.equal((await get('SELECT COUNT(*) AS n FROM outlets')).n, 2);

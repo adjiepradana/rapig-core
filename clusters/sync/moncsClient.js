@@ -83,25 +83,28 @@ export const checkConnection = (opts) => moncsGet('/me', {}, opts);
 export const fetchBranches = (opts) => moncsGet('/branches', {}, opts);
 
 /**
- * Cursor sync engine for Monitoring CS incremental resources (/customers, /visits, /google-reviews, /queue-calls).
+ * Cursor sync engine for Monitoring CS incremental resources (/customers, /visits, /google-reviews, /queue-calls, /ionbit-visits).
  * Keeps params identical across cursor pages and only returns next_updated_since after has_more === false.
+ * Supports resuming from `startCursor` and bounding a single batch with `maxPages`.
  */
-export async function fetchCursorPages(resource, { updatedSince = null, params = {}, limit = 200, onPage, opts = {} }) {
-  let cursor = null;
+export async function fetchCursorPages(resource, { updatedSince = null, startCursor = null, params = {}, limit = 200, maxPages = MAX_CURSOR_PAGES, onPage, opts = {} }) {
+  let cursor = startCursor;
   let pages = 0;
   let totalRows = 0;
   for (;;) {
     pages++;
-    if (pages > MAX_CURSOR_PAGES) throw new MoncsError(`sinkronisasi ${resource} melebihi batas ${MAX_CURSOR_PAGES} halaman`, { code: 'TOO_MANY_PAGES' });
     const query = { ...params, limit, ...(updatedSince ? { updated_since: updatedSince } : {}), ...(cursor ? { cursor } : {}) };
     const body = await moncsGet(`/${resource}`, query, opts);
     const rows = Array.isArray(body?.data) ? body.data : [];
     totalRows += rows.length;
     if (onPage) await onPage(rows, body);
     if (!body?.has_more) {
-      return { pages, totalRows, nextUpdatedSince: body?.next_updated_since ?? null };
+      return { pages, totalRows, nextUpdatedSince: body?.next_updated_since ?? null, nextCursor: null, hasMore: false };
     }
     if (!body?.next_cursor) throw new MoncsError(`Monitoring CS tidak mengirim next_cursor untuk ${resource}`, { code: 'BAD_CURSOR' });
     cursor = body.next_cursor;
+    if (pages >= maxPages) {
+      return { pages, totalRows, nextUpdatedSince: null, nextCursor: cursor, hasMore: true };
+    }
   }
 }

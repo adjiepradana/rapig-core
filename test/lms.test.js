@@ -90,7 +90,7 @@ const server = http.createServer((req, res) => {
           total_transaction: 3000000,
           customer_download_app: false,
           customer_review_google_maps: true,
-          cs_rating: 4,
+          cs_rating: '4.5',
           customer_service: { id: 5, name: 'Siti', email: 'siti@rajaemas.id' },
           outlet: { id: 1, name: 'Cabang A' },
           customer: { id: 124, name: 'Dewi', phone: '081398765432' },
@@ -151,7 +151,7 @@ test('LMS sync archives snapshots & multi-page transactions with encrypted phone
   assert.equal(txStats.total, 2);
   assert.equal(txStats.download_count, 1);
   assert.equal(txStats.review_count, 1);
-  assert.equal(txStats.avg_rating, 4.5);
+  assert.equal(txStats.avg_rating, 4.75);
 
   const lb = await call(lmsRepo, 'GET', 'leaderboard', undefined, 'model_type=4', apiKeyActor);
   assert.equal(lb.data[0].cs_name, 'Siti');
@@ -163,8 +163,8 @@ test('v7 database upgrades cleanly to v8 and grants admin lms scope', async () =
   await run('UPDATE skema SET versi = 7');
   await run("INSERT INTO admin_users (username, password_hash, role, scopes) VALUES ('v7admin', 'x', 'admin', '[\"karyawan\",\"transactions\",\"outlets\",\"customer_services\",\"monitoring_cs\",\"products\"]')");
   await initDb();
-  assert.equal(SCHEMA_VERSION, 8);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 8);
+  assert.equal(SCHEMA_VERSION, 10);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 10);
   const scopes = JSON.parse((await get("SELECT scopes FROM admin_users WHERE username = 'v7admin'")).scopes);
   assert.ok(scopes.includes('lms'));
   const tables = await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('lms_snapshots', 'lms_transactions')");

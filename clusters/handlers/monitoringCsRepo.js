@@ -567,6 +567,117 @@ async function combinedAnalytics(actor) {
   return { totals, cutoffsConfigured: cutoffs.length, branches };
 }
 
+function presentIonbitVisit(row, reveal) {
+  if (!row) return row;
+  const out = {
+    id: row.id,
+    source: 'ionbit',
+    date: row.visit_date ?? null,
+    date_suspect: Boolean(row.date_suspect),
+    recorded_at: row.recorded_at ?? null,
+    customer: row.ionbit_customer_id !== null || row.customer_name || row.customer_phone_mask || row.customer_nik_idx
+      ? {
+          ionbit_customer_id: row.ionbit_customer_id ?? null,
+          name: row.customer_name ?? null,
+          phone: row.customer_phone_mask ?? null,
+          nik_idx: row.customer_nik_idx ?? null,
+          nik: row.customer_nik_mask ?? null,
+        }
+      : null,
+    outlet: row.ionbit_outlet_id !== null || row.outlet_name
+      ? { ionbit_outlet_id: row.ionbit_outlet_id ?? null, name: row.outlet_name ?? null }
+      : null,
+    branch: row.branch_json ?? null,
+    crm_outlet_id: row.crm_outlet_id ?? null,
+    staff: row.staff_json ?? [],
+    transaction_count: row.transaction_count ?? 0,
+    total: row.total ?? 0,
+    grand_total: row.grand_total ?? 0,
+    transactions: row.transactions_json ?? [],
+    deleted: Boolean(row.deleted),
+    updated_at: row.moncs_updated_at ?? null,
+    synced_at: row.synced_at,
+  };
+  if (reveal && out.customer) {
+    try { out.customer.phone = decPhone(row.customer_phone_enc) ?? decPhone(row.customer_phone_e164_enc); }
+    catch { out.customer.phone_error = 'decryption failed'; }
+    try { out.customer.phone_e164 = decPhone(row.customer_phone_e164_enc); }
+    catch { out.customer.phone_e164_error = 'decryption failed'; }
+  }
+  return out;
+}
+
+async function listIonbitVisits(query, actor) {
+  const reveal = wantsReveal(query, actor);
+  const clauses = [];
+  const params = {};
+  if (actor.cabang) {
+    clauses.push("(lower(outlet_name) = lower(:actor_cabang) OR lower(branch_json->>'name') = lower(:actor_cabang))");
+    params.actor_cabang = actor.cabang;
+  }
+  const branch = (query.get('branch') ?? '').trim();
+  if (branch) {
+    clauses.push("(lower(branch_json->>'code') = lower(:branch) OR branch_id = :branch OR crm_outlet_id = :branch)");
+    params.branch = branch;
+  }
+  const outletId = (query.get('ionbit_outlet_id') ?? '').trim();
+  if (outletId) {
+    if (!/^\d{1,15}$/.test(outletId)) throw new HttpError(400, 'INVALID_VALUE', 'ionbit_outlet_id must be an integer');
+    clauses.push('ionbit_outlet_id = :outlet_id');
+    params.outlet_id = Number(outletId);
+  }
+  const custId = (query.get('ionbit_customer_id') ?? '').trim();
+  if (custId) {
+    if (!/^\d{1,15}$/.test(custId)) throw new HttpError(400, 'INVALID_VALUE', 'ionbit_customer_id must be an integer');
+    clauses.push('ionbit_customer_id = :cust_id');
+    params.cust_id = Number(custId);
+  }
+  const phone = (query.get('phone') ?? '').trim();
+  if (phone) {
+    const idx = phoneE164Index(phone);
+    if (!idx) throw new HttpError(400, 'INVALID_VALUE', 'invalid phone filter');
+    clauses.push('customer_phone_e164_idx = :phone_idx');
+    params.phone_idx = idx;
+  }
+  const nik = (query.get('nik') ?? '').trim();
+  if (nik) {
+    clauses.push('customer_nik_idx = :nik_idx');
+    params.nik_idx = /^[0-9a-f]{64}$/i.test(nik) ? nik.toLowerCase() : nikIndex(nik);
+  }
+  const dateFrom = (query.get('date_from') ?? '').trim();
+  if (dateFrom) { clauses.push('visit_date >= :date_from'); params.date_from = dateFrom; }
+  const dateTo = (query.get('date_to') ?? '').trim();
+  if (dateTo) { clauses.push('visit_date <= :date_to'); params.date_to = dateTo; }
+  if (query.get('include_deleted') !== '1' && query.get('include_deleted') !== 'true') {
+    clauses.push('deleted = 0');
+  }
+
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const { limit, offset } = pagination(query);
+  const { n: total } = await get(`SELECT COUNT(*) AS n FROM moncs_ionbit_visits ${where}`, params);
+  const rows = await all(
+    `SELECT * FROM moncs_ionbit_visits ${where} ORDER BY visit_date DESC NULLS LAST, moncs_updated_at DESC NULLS LAST, id LIMIT :limit OFFSET :offset`,
+    { ...params, limit, offset },
+  );
+  return { data: rows.map((r) => presentIonbitVisit(r, reveal)), total, limit, offset };
+}
+
+async function ionbitVisitStats(actor) {
+  const params = actor.cabang ? { actor_cabang: actor.cabang } : {};
+  const where = actor.cabang ? "WHERE (lower(outlet_name) = lower(:actor_cabang) OR lower(branch_json->>'name') = lower(:actor_cabang))" : '';
+  return get(
+    `SELECT COUNT(*) FILTER (WHERE deleted = 0) AS total,
+            COUNT(*) FILTER (WHERE deleted = 1) AS deleted_count,
+            COUNT(*) FILTER (WHERE deleted = 0 AND date_suspect = 1) AS date_suspect_count,
+            COUNT(*) FILTER (WHERE deleted = 0 AND customer_nik_idx IS NOT NULL) AS linked_nik_count,
+            COALESCE(SUM(transaction_count) FILTER (WHERE deleted = 0), 0) AS total_transactions,
+            COALESCE(SUM(total) FILTER (WHERE deleted = 0), 0) AS total_nominal,
+            COALESCE(SUM(grand_total) FILTER (WHERE deleted = 0), 0) AS grand_total_nominal
+     FROM moncs_ionbit_visits ${where}`,
+    params,
+  );
+}
+
 export async function handle({ method, segments, query, actor }) {
   if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'monitoring_cs API is read-only');
   const [resource, sub, extra] = segments;
@@ -589,6 +700,11 @@ export async function handle({ method, segments, query, actor }) {
   if (resource === 'queue-calls' || resource === 'queue_calls') {
     if (sub === 'stats') return queueCallStats(actor);
     if (!sub) return listQueueCalls(query, actor);
+    throw notFound('route');
+  }
+  if (resource === 'ionbit-visits' || resource === 'ionbit_visits') {
+    if (sub === 'stats') return ionbitVisitStats(actor);
+    if (!sub) return listIonbitVisits(query, actor);
     throw notFound('route');
   }
   if (resource === 'cutoffs' && !sub) {

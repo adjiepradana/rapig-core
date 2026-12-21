@@ -46,9 +46,21 @@ const COLUMNS = {
   no_rekening: ['no_rekening', 'rekening', 'nomor_rekening'],
   npwp: ['npwp'],
   gaji: ['gaji'],
+  tanggal_masuk: ['tanggal_masuk', 'tgl_masuk', 'join_date'],
+  masa_kerja: ['masa_kerja'],
+  status_kerja: ['status_kerja', 'employment_status'],
+  pendidikan_terakhir: ['pendidikan_terakhir', 'pendidikan', 'education'],
+  gender: ['gender', 'jenis_kelamin'],
+  tempat_lahir: ['tempat_lahir'],
+  tanggal_lahir: ['tanggal_lahir', 'tgl_lahir', 'birth_date'],
+  usia: ['usia', 'umur', 'age'],
+  kode_pos: ['kode_pos', 'kodepos', 'postal_code'],
+  ptkp: ['ptkp'],
 };
 const LOOKUP = new Map(Object.entries(COLUMNS).flatMap(([field, names]) => names.map((n) => [n, field])));
-const SENSITIVE = ['nik', 'alamat', 'no_rekening', 'npwp', 'gaji', 'no_telepon'];
+const SENSITIVE = ['nik', 'alamat', 'no_rekening', 'npwp', 'gaji', 'no_telepon', 'email', 'tempat_lahir', 'tanggal_lahir', 'ptkp'];
+const EMPLOYEE_PROFILE = ['tanggal_masuk', 'masa_kerja', 'status_kerja', 'pendidikan_terakhir', 'gender', 'usia', 'kode_pos'];
+const INACTIVE_WORK_STATUS_RE = /\b(resign|keluar|non[\s_-]?aktif|tidak[\s_-]?aktif|phk|terminate|terminated|berhenti|pensiun)\b/i;
 
 export const key = (s) => String(s).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 export const fieldForColumn = (column) => LOOKUP.get(key(column)) ?? null;
@@ -247,6 +259,10 @@ export function classify(record, target = null) {
   if (cluster === 'karyawan') {
     const headOffice = HQ_UNITS.has((f.cabang_toko ?? '').toLowerCase());
     const secret = Object.fromEntries(SENSITIVE.filter((k) => f[k]).map((k) => [k, f[k]]));
+    const profil = Object.fromEntries(EMPLOYEE_PROFILE.filter((k) => f[k]).map((k) => [k, f[k]]));
+    const statusAktif = f.status_aktif !== undefined
+      ? (STATUS_ALIAS[key(f.status_aktif)] ?? f.status_aktif)
+      : (f.status_kerja ? (INACTIVE_WORK_STATUS_RE.test(f.status_kerja) ? 0 : 1) : undefined);
     return {
       cluster,
       body: {
@@ -255,7 +271,8 @@ export function classify(record, target = null) {
         kategori_jabatan: f.kategori_jabatan,
         cabang_toko: headOffice ? undefined : f.cabang_toko,
         perusahaan: f.perusahaan, provinsi: f.provinsi, kota: f.kota ?? f.asal, kecamatan: f.kecamatan,
-        status_aktif: f.status_aktif && (STATUS_ALIAS[key(f.status_aktif)] ?? f.status_aktif),
+        status_aktif: statusAktif,
+        profil_json: Object.keys(profil).length ? profil : undefined,
         data_sensitif: Object.keys(secret).length ? secret : undefined,
       },
     };

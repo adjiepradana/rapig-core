@@ -24,10 +24,13 @@ const SPEC = {
   kota: { type: 'string', max: 120 },
   kecamatan: { type: 'string', max: 80 },
   status_aktif: { type: 'bool' },
+  profil_json: { type: 'object', maxBytes: 4096 },
   data_sensitif: { type: 'object', maxBytes: 4096 },
 };
 const INSERT_TYPES = {
-  ...Object.fromEntries(['nip', 'nama_lengkap', ...GROUPABLE, 'data_sensitif_enc'].map((k) => [k, 'text'])), status_aktif: 'smallint',
+  ...Object.fromEntries(['nip', 'nama_lengkap', ...GROUPABLE, 'data_sensitif_enc'].map((k) => [k, 'text'])),
+  profil_json: 'jsonb',
+  status_aktif: 'smallint',
 };
 const orEmpty = (col) => `COALESCE(${col}, 'Tidak diisi')`;
 
@@ -55,6 +58,7 @@ function wantsReveal(query, actor) {
 }
 
 function present({ data_sensitif_enc, ...row }, reveal = false) {
+  row.profil_json = row.profil_json ?? null;
   row.has_data_sensitif = Boolean(data_sensitif_enc);
   if (reveal && data_sensitif_enc) {
     try { row.data_sensitif = decryptJson(data_sensitif_enc, PURPOSE.EMPLOYEE_PII); }
@@ -97,13 +101,106 @@ async function stats(query, actor) {
 
 /** Validates and encrypts one new employee. Shared by the API and the bulk import. */
 export function buildEmployee(body, actor) {
-  const { data_sensitif, ...v } = validate(body, SPEC);
+  const { data_sensitif, profil_json, ...v } = validate(body, SPEC);
   if (!v.divisi && !v.jabatan) throw new HttpError(422, 'VALIDATION_FAILED', 'validation failed', ['divisi or jabatan is required']);
   assertBranch(actor, v.cabang_toko);
   assertWritable({ data_sensitif }, actor);
-  return { ...v, status_aktif: v.status_aktif ?? 1, data_sensitif_enc: data_sensitif ? encryptJson(data_sensitif, PURPOSE.EMPLOYEE_PII) : null };
+  return {
+    ...v,
+    status_aktif: v.status_aktif ?? 1,
+    profil_json: profil_json ?? null,
+    data_sensitif_enc: data_sensitif ? encryptJson(data_sensitif, PURPOSE.EMPLOYEE_PII) : null,
+  };
 }
 export const insertEmployees = (rows, suffix) => bulkInsert('karyawan', INSERT_TYPES, rows, suffix);
+
+const stableObjEq = (a, b) => {
+  const ka = Object.keys(a ?? {}).sort();
+  const kb = Object.keys(b ?? {}).sort();
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i] && String(a[k]) === String(b[k]));
+};
+
+/**
+ * Merges incoming employee data into an existing row without wiping non-null fields with null.
+ * Returns null when nothing actually changed (so importer reports 'skipped').
+ */
+export function mergeEmployee(existing, body, actor) {
+  const incoming = buildEmployee(body, actor);
+  let changed = false;
+  const merged = { ...existing };
+
+  for (const col of ['nama_lengkap', ...GROUPABLE]) {
+    if (incoming[col] !== undefined && incoming[col] !== null && incoming[col] !== existing[col]) {
+      merged[col] = incoming[col];
+      changed = true;
+    }
+  }
+  if (body.status_aktif !== undefined && incoming.status_aktif !== existing.status_aktif) {
+    merged.status_aktif = incoming.status_aktif;
+    changed = true;
+  }
+  if (body.profil_json && Object.keys(body.profil_json).length) {
+    const nextProfil = { ...(existing.profil_json ?? {}), ...body.profil_json };
+    if (!stableObjEq(existing.profil_json, nextProfil)) {
+      merged.profil_json = nextProfil;
+      changed = true;
+    }
+  }
+  if (body.data_sensitif && Object.keys(body.data_sensitif).length) {
+    let prevSecret = {};
+    if (existing.data_sensitif_enc) {
+      try { prevSecret = decryptJson(existing.data_sensitif_enc, PURPOSE.EMPLOYEE_PII) ?? {}; } catch { prevSecret = {}; }
+    }
+    const nextSecret = { ...prevSecret, ...body.data_sensitif };
+    if (!existing.data_sensitif_enc || !stableObjEq(prevSecret, nextSecret)) {
+      merged.data_sensitif_enc = encryptJson(nextSecret, PURPOSE.EMPLOYEE_PII);
+      changed = true;
+    }
+  }
+  return changed ? merged : null;
+}
+
+export async function updateEmployeeRows(rows) {
+  if (!rows.length) return 0;
+  const now = nowIso();
+  return run(
+    `UPDATE karyawan k SET
+       nama_lengkap = d.nama_lengkap,
+       divisi = d.divisi,
+       jabatan = d.jabatan,
+       kategori_jabatan = d.kategori_jabatan,
+       cabang_toko = d.cabang_toko,
+       perusahaan = d.perusahaan,
+       provinsi = d.provinsi,
+       kota = d.kota,
+       kecamatan = d.kecamatan,
+       status_aktif = d.status_aktif,
+       profil_json = d.profil_json,
+       data_sensitif_enc = d.data_sensitif_enc,
+       updated_at = ?
+     FROM unnest(
+       ?::bigint[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[],
+       ?::text[], ?::text[], ?::text[], ?::text[], ?::smallint[], ?::jsonb[], ?::text[]
+     ) AS d (id, nama_lengkap, divisi, jabatan, kategori_jabatan, cabang_toko, perusahaan, provinsi, kota, kecamatan, status_aktif, profil_json, data_sensitif_enc)
+     WHERE k.id = d.id`,
+    [
+      now,
+      rows.map((r) => r.id),
+      rows.map((r) => r.nama_lengkap),
+      rows.map((r) => r.divisi ?? null),
+      rows.map((r) => r.jabatan ?? null),
+      rows.map((r) => r.kategori_jabatan ?? null),
+      rows.map((r) => r.cabang_toko ?? null),
+      rows.map((r) => r.perusahaan ?? null),
+      rows.map((r) => r.provinsi ?? null),
+      rows.map((r) => r.kota ?? null),
+      rows.map((r) => r.kecamatan ?? null),
+      rows.map((r) => r.status_aktif ?? 1),
+      rows.map((r) => r.profil_json ?? null),
+      rows.map((r) => r.data_sensitif_enc ?? null),
+    ],
+  );
+}
 
 async function create(body, actor) {
   const v = buildEmployee(body, actor);

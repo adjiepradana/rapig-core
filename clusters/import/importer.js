@@ -47,6 +47,7 @@ class Chunk {
   customers = new Map(); // phone index -> row (stored or about to be), null = unknown
   ledger = new Set();    // entries that were there before this import
   newEmployees = [];
+  changedEmployees = new Map();
   newCustomers = new Set();
   changedCustomers = new Set();
   newRecords = [];
@@ -141,8 +142,8 @@ class Chunk {
       }
     }
     if (nips.size) {
-      for (const nip of nips) this.employees.set(nip, false);
-      for (const r of await all('SELECT nip FROM karyawan WHERE nip = ANY(?)', [[...nips]])) this.employees.set(r.nip, true);
+      for (const nip of nips) this.employees.set(nip, null);
+      for (const r of await all('SELECT * FROM karyawan WHERE nip = ANY(?)', [[...nips]])) this.employees.set(r.nip, r);
     }
     if (phones.size) {
       for (const idx of phones) this.customers.set(idx, null);
@@ -278,11 +279,25 @@ class Chunk {
   }
 
   #addEmployee({ body }) {
-    const row = karyawan.buildEmployee(body, this.ctx.actor);
-    if (this.employees.get(row.nip)) return 'skipped';
-    this.employees.set(row.nip, true);
-    this.newEmployees.push(row);
-    return 'inserted';
+    const existing = this.employees.get(String(body.nip ?? '').trim());
+    if (!existing) {
+      const row = karyawan.buildEmployee(body, this.ctx.actor);
+      this.employees.set(row.nip, row);
+      this.newEmployees.push(row);
+      return 'inserted';
+    }
+    if (!existing.id) {
+      // Duplicate inside the same chunk before insert: merge into pending row.
+      const merged = karyawan.mergeEmployee(existing, body, this.ctx.actor);
+      if (!merged) return 'skipped';
+      Object.assign(existing, merged);
+      return 'updated';
+    }
+    const merged = karyawan.mergeEmployee(existing, body, this.ctx.actor);
+    if (!merged) return 'skipped';
+    this.changedEmployees.set(existing.id, merged);
+    this.employees.set(existing.nip, merged);
+    return 'updated';
   }
 
   #addTransaction({ body, waktu, flags }) {
@@ -339,6 +354,7 @@ class Chunk {
   async write() {
     // An API call may have added the same NIP since load().
     await karyawan.insertEmployees(this.newEmployees, 'ON CONFLICT (nip) DO NOTHING');
+    if (this.changedEmployees.size) await karyawan.updateEmployeeRows([...this.changedEmployees.values()]);
     await outlets.insertOutlets(this.newOutlets, 'ON CONFLICT (external_id) DO NOTHING');
     if (this.changedOutlets.size) await outlets.updateOutletRows([...this.changedOutlets.values()]);
     await customerServices.insertCustomerServices(this.newCs, 'ON CONFLICT (external_id) DO NOTHING');
