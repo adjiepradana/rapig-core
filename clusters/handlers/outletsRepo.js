@@ -401,6 +401,60 @@ async function remove(id, query, actor) {
   return { data: present(row) };
 }
 
+async function listWebsiteOutlets(query) {
+  const clauses = [];
+  const params = {};
+  const q = (query.get('q') ?? query.get('search') ?? '').trim();
+  if (q) {
+    clauses.push("(nama_outlet ILIKE :q ESCAPE '\\' OR alamat ILIKE :q ESCAPE '\\' OR hp_whatsapp ILIKE :q ESCAPE '\\')");
+    params.q = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
+  }
+  const linked = query.get('linked');
+  if (linked === '1' || linked === 'true') clauses.push('outlet_id IS NOT NULL');
+  else if (linked === '0' || linked === 'false') clauses.push('outlet_id IS NULL');
+  if (query.get('incomplete') === '1' || query.get('incomplete') === 'true') {
+    clauses.push('(hp_whatsapp IS NULL OR jam_operasional IS NULL OR catatan IS NULL OR maps_url IS NULL)');
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const limit = Math.min(Math.max(parseInt(query.get('limit') ?? query.get('per_page') ?? '200', 10) || 200, 1), 500);
+  const offset = query.get('page') !== null
+    ? (Math.max(parseInt(query.get('page') ?? '1', 10) || 1, 1) - 1) * limit
+    : Math.max(parseInt(query.get('offset') ?? '0', 10) || 0, 0);
+  const { n: total } = await get(`SELECT COUNT(*) AS n FROM website_outlets ${where}`, params);
+  const rows = await all(
+    `SELECT * FROM website_outlets ${where} ORDER BY nomor ASC LIMIT :limit OFFSET :offset`,
+    { ...params, limit, offset },
+  );
+  const st = await get(
+    `SELECT COUNT(*) AS total,
+            COUNT(*) FILTER (WHERE hp_whatsapp IS NOT NULL) AS with_hp,
+            COUNT(*) FILTER (WHERE jam_operasional IS NOT NULL) AS with_hours,
+            COUNT(*) FILTER (WHERE catatan IS NOT NULL) AS with_note,
+            COUNT(*) FILTER (WHERE maps_url IS NOT NULL) AS with_maps,
+            COUNT(*) FILTER (WHERE outlet_id IS NOT NULL) AS linked_count,
+            MAX(synced_at) AS last_synced_at
+     FROM website_outlets`,
+  );
+  const syncState = await get("SELECT last_status, last_error, last_finished_at FROM sync_state WHERE source = 'website' AND resource = 'outlets'");
+  return {
+    data: rows,
+    total,
+    limit,
+    offset,
+    stats: {
+      total: st?.total ?? 0,
+      with_hp: st?.with_hp ?? 0,
+      with_hours: st?.with_hours ?? 0,
+      with_note: st?.with_note ?? 0,
+      with_maps: st?.with_maps ?? 0,
+      linked_count: st?.linked_count ?? 0,
+      last_synced_at: st?.last_synced_at ?? null,
+      last_status: syncState?.last_status ?? 'never',
+      last_error: syncState?.last_error ?? null,
+    },
+  };
+}
+
 export async function handle({ method, segments, query, body, actor }) {
   const [resource, extra] = segments;
   if (extra !== undefined) throw notFound('route');
@@ -412,6 +466,10 @@ export async function handle({ method, segments, query, body, actor }) {
   if (resource === 'stats') {
     if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', `${method} not allowed`);
     return stats(actor);
+  }
+  if (resource === 'website') {
+    if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'website outlets API is read-only');
+    return listWebsiteOutlets(query);
   }
   const id = parseId(resource);
   if (method === 'GET') return detail(id, query, actor);

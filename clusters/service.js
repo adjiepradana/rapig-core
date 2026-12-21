@@ -18,6 +18,7 @@ import * as compatV1 from './handlers/compatV1Repo.js';
 import { getSyncStatus, testMoncsConnection, runMoncsSync, resetSyncCursor, listCutoffs, upsertCutoff, deleteCutoff, startMoncsScheduler } from './sync/moncsSync.js';
 import { getLmsStatus, runLmsSync } from './sync/ionbitLmsSync.js';
 import { getIonbitTxStatus, syncIonbitTransactions, resetIonbitTxCursor, startIonbitTxScheduler } from './sync/ionbitTxSync.js';
+import { previewWebsiteOutlets, syncWebsiteOutlets } from './sync/websiteOutletsSync.js';
 import { runImport } from './import/importer.js';
 import { exportData } from './import/exporter.js';
 import { clearData } from './clear.js';
@@ -185,6 +186,12 @@ const server = http.createServer(async (req, res) => {
       }
       if (rest.join('/') === 'ionbit-tx/reset-cursor' && req.method === 'POST') {
         return send(res, 200, await resetIonbitTxCursor(), startedAt);
+      }
+      if (rest.join('/') === 'website-outlets/preview' && req.method === 'GET') {
+        return send(res, 200, await previewWebsiteOutlets(), startedAt);
+      }
+      if (rest.join('/') === 'website-outlets/sync' && req.method === 'POST') {
+        return send(res, 200, await syncWebsiteOutlets(), startedAt);
       }
       if (rest[0] === 'moncs' && rest[1] === 'cutoffs' && rest[2] && req.method === 'DELETE') {
         const ok = await deleteCutoff(rest[2]);

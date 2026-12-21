@@ -4,7 +4,7 @@
 const TIME = 'TEXT COLLATE "C"';
 const NOW = `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
-export const SCHEMA_VERSION = 10; // changes need a step in initDb()
+export const SCHEMA_VERSION = 11; // changes need a step in initDb()
 
 /* ------------------------------------------------------------------ accounts, API keys, logs */
 
@@ -633,4 +633,22 @@ export const IONBIT_TX_META = `
   CREATE INDEX IF NOT EXISTS idx_itm_code ON ionbit_transaction_meta (transaction_code);
 `;
 
-export const SCHEMA = [CONTROL, KARYAWAN, TRANSACTIONS, ROLLUPS, OUTLETS, MONCS_FOUNDATION, MONCS_PHASE2, MONCS_PHASE3, PRODUCTS, LMS, MONCS_IONBIT_VISITS, IONBIT_TX_META].join('\n');
+export const WEBSITE_OUTLETS = `
+  CREATE TABLE IF NOT EXISTS website_outlets (
+    nomor           INTEGER PRIMARY KEY,         -- nomor urut resmi 01..143 di rajaemasindonesia.co.id/#lokasi
+    nama_outlet     TEXT NOT NULL,
+    alamat          TEXT,
+    hp_whatsapp     TEXT,
+    wa_url          TEXT,
+    jam_operasional TEXT,
+    catatan         TEXT,
+    maps_url        TEXT,
+    outlet_id       BIGINT,                      -- tautan opsional ke outlets.id
+    source_url      TEXT NOT NULL,
+    synced_at       ${TIME} NOT NULL DEFAULT ${NOW}
+  );
+  CREATE INDEX IF NOT EXISTS idx_wo_name_lower ON website_outlets (lower(nama_outlet));
+  CREATE INDEX IF NOT EXISTS idx_wo_outlet_id ON website_outlets (outlet_id);
+`;
+
+export const SCHEMA = [CONTROL, KARYAWAN, TRANSACTIONS, ROLLUPS, OUTLETS, MONCS_FOUNDATION, MONCS_PHASE2, MONCS_PHASE3, PRODUCTS, LMS, MONCS_IONBIT_VISITS, IONBIT_TX_META, WEBSITE_OUTLETS].join('\n');

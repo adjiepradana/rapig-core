@@ -838,6 +838,64 @@ const OUTLET_SOURCE_META = {
 };
 
 const otState = { filters: {}, offset: 0, limit: 25 };
+const wotState = { filters: {}, offset: 0, limit: 25 };
+
+const websiteOutletCols = [
+  { label: 'No', num: true, fmt: (r) => String(r.nomor).padStart(2, '0') },
+  { label: 'Nama outlet', key: 'nama_outlet' },
+  { label: 'Alamat', key: 'alamat', wrap: true },
+  { label: 'HP & WhatsApp', fmt: (r) => (r.wa_url ? h('a', { href: r.wa_url, target: '_blank', rel: 'noopener noreferrer' }, r.hp_whatsapp ?? r.wa_url) : (r.hp_whatsapp ?? '–')) },
+  { label: 'Jam operasional', key: 'jam_operasional' },
+  { label: 'Catatan', key: 'catatan', wrap: true },
+  { label: 'Maps', fmt: (r) => (r.maps_url ? h('a', { href: r.maps_url, target: '_blank', rel: 'noopener noreferrer' }, 'Buka Maps') : '–') },
+  { label: 'Master', fmt: (r) => (r.outlet_id ? h('span', { class: 'pill status-up' }, `#${r.outlet_id}`) : h('span', { class: 'pill status-warn' }, 'belum')) },
+];
+
+async function loadWebsiteOutlets() {
+  const res = await api('GET', `/api/data/outlets/website?${qs({ ...wotState.filters, limit: wotState.limit, offset: wotState.offset })}`);
+  const st = res.stats ?? {};
+  const errTxt = st.last_error ? ` · Error: ${st.last_error}` : '';
+  $('#wot-status').textContent = `Status: ${st.last_status ?? 'never'} · Terakhir sync: ${fmtTime(st.last_synced_at)}${errTxt}`;
+  $('#wot-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total ?? 0)), h('span', {}, 'Outlet website')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.with_hp ?? 0)), h('span', {}, 'Ada HP & WA')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.with_hours ?? 0)), h('span', {}, 'Ada Jam Ops')),
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.linked_count ?? 0)), h('span', {}, 'Ter-link master')),
+  );
+  renderTable($('#wot-table'), websiteOutletCols, res.data);
+  renderPager($('#wot-pager'), res, (o) => { wotState.offset = o; loadWebsiteOutlets().catch(fail); });
+}
+
+async function runWebsiteOutletsPreview() {
+  const btn = $('#wot-preview-btn');
+  btn.disabled = true;
+  try {
+    const p = await api('GET', '/api/website-outlets/preview');
+    const miss = p.missingFields ?? {};
+    const missParts = Object.entries(miss).filter(([, arr]) => arr.length).map(([k, arr]) => `${k}: no. ${arr.join(', ')}`);
+    const missTxt = missParts.length ? ` · Belum lengkap → ${missParts.join(' | ')}` : ' · Semua kolom lengkap!';
+    $('#wot-preview-summary').textContent = `Preview (${p.sourceUrl}): ${fmtNum(p.totalParsed)} outlet ter-parse · ${fmtNum(p.matchedCount)} cocok master · ${fmtNum(p.unmatchedCount)} belum ter-link${missTxt}`;
+    renderTable($('#wot-preview-table'), websiteOutletCols, p.items ?? []);
+    $('#wot-preview-box').hidden = false;
+    toast(`Preview selesai: ${fmtNum(p.totalParsed)} outlet ditemukan`);
+  } catch (err) { fail(err); }
+  finally { btn.disabled = false; }
+}
+
+async function runWebsiteOutletsSync() {
+  const btn = $('#wot-sync-btn');
+  const commitBtn = $('#wot-preview-commit');
+  btn.disabled = true;
+  commitBtn.disabled = true;
+  try {
+    const out = await api('POST', '/api/website-outlets/sync', {});
+    $('#wot-preview-box').hidden = true;
+    toast(`Sync selesai: ${fmtNum(out.totalParsed)} outlet disimpan (${fmtNum(out.matchedCount)} ter-link master)`);
+    await loadWebsiteOutlets();
+  } catch (err) { fail(err); }
+  finally { btn.disabled = false; commitBtn.disabled = false; }
+}
+
 async function loadOutlets() {
   const [list, st] = await Promise.all([
     api('GET', `/api/data/outlets?${qs({ ...otState.filters, limit: otState.limit, offset: otState.offset })}`),
@@ -887,6 +945,7 @@ async function loadOutlets() {
     { label: 'Cabang (karyawan)', key: 'cabang' },
     { label: 'Jumlah karyawan', num: true, fmt: (r) => fmtNum(r.karyawan) },
   ], unmatched);
+  await loadWebsiteOutlets();
 }
 
 async function openOutletDetail(id) {
@@ -1440,6 +1499,11 @@ function bindForms() {
   $('#ns-group').addEventListener('change', () => loadNasabah().catch(fail));
   $('#ns-import').addEventListener('click', () => showTab('import'));
   $('#ot-filters').addEventListener('submit', (e) => { e.preventDefault(); otState.filters = formObj(e.target); otState.offset = 0; loadOutlets().catch(fail); });
+  $('#wot-filters').addEventListener('submit', (e) => { e.preventDefault(); wotState.filters = formObj(e.target); wotState.offset = 0; loadWebsiteOutlets().catch(fail); });
+  $('#wot-preview-btn').addEventListener('click', runWebsiteOutletsPreview);
+  $('#wot-sync-btn').addEventListener('click', runWebsiteOutletsSync);
+  $('#wot-preview-commit').addEventListener('click', runWebsiteOutletsSync);
+  $('#wot-preview-close').addEventListener('click', () => { $('#wot-preview-box').hidden = true; });
   $('#ot-class-reset').addEventListener('click', () => {
     const form = $('#ot-filters');
     form.elements.source_type.value = '';

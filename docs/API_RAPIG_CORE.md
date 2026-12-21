@@ -441,6 +441,91 @@ Respons `200`:
 - `PATCH /api/outlets/{id}` atau `PUT /api/outlets/{id}` — ubah outlet.
 - `DELETE /api/outlets/{id}` — nonaktifkan (`status_aktif = 0`); `?permanen=1` hapus permanen.
 
+### 6.5 Outlet Website Resmi (`rajaemasindonesia.co.id/#lokasi`)
+`GET /api/outlets/website`
+
+Endpoint **read-only (`GET` saja)** yang mengembalikan daftar murni **143 toko fisik resmi** hasil crawl `https://rajaemasindonesia.co.id/#lokasi` dari tabel `website_outlets`.  
+Menggunakan **scope `outlets`** yang sama, buka **24 jam**, dan mendukung autentikasi **API Key + HMAC-SHA256** atau **JWT Bearer**.
+
+#### Query parameters
+| Parameter | Tipe | Default | Keterangan |
+| --- | --- | --- | --- |
+| `q` / `search` | string | — | Pencarian `ILIKE` pada `nama_outlet`, `alamat`, atau `hp_whatsapp` |
+| `linked` | `1`/`true` \| `0`/`false` | — | Filter yang sudah (`1`) / belum (`0`) tertaut ke `outlets.id` |
+| `incomplete` | `1` \| `true` | — | Tampilkan hanya baris dengan kolom kosong (`hp_whatsapp`, `jam_operasional`, `catatan`, atau `maps_url`) |
+| `limit` / `per_page` | int | `200` | Jumlah baris per halaman (maks `500` — default `200` agar seluruh 143 outlet cukup 1 request) |
+| `offset` / `page` | int | `0` / `1` | Posisi awal data atau nomor halaman |
+
+#### Contoh respons `200`
+```json
+{
+  "data": [
+    {
+      "nomor": 1,
+      "nama_outlet": "Jakarta Utara - Batavia PIK",
+      "alamat": "Rukan Golf Island Blok C No.36, Pantai Indah Kapuk, Jakarta Utara.",
+      "hp_whatsapp": "0822-9999-5125",
+      "wa_url": "https://wa.me/6282299995125",
+      "jam_operasional": "10.00 - 21.00 WIB",
+      "catatan": "BUKA SETIAP HARI",
+      "maps_url": "https://maps.app.goo.gl/3XNo4DWb8LheRtPu9",
+      "outlet_id": 9,
+      "source_url": "https://rajaemasindonesia.co.id/",
+      "synced_at": "2026-12-21T12:40:00.000Z"
+    }
+  ],
+  "total": 143,
+  "limit": 200,
+  "offset": 0,
+  "stats": {
+    "total": 143,
+    "with_hp": 143,
+    "with_hours": 141,
+    "with_note": 143,
+    "with_maps": 142,
+    "linked_count": 130,
+    "last_synced_at": "2026-12-21T12:40:00.000Z",
+    "last_status": "ok",
+    "last_error": null
+  }
+}
+```
+
+> **Catatan integrasi CRM**:
+> - Field `outlet_id` bersifat opsional (berisi `outlets.id` bila cocok otomatis lewat nomor WA atau nama cabang, `null` bila belum tertaut). Gunakan `GET /api/outlets/{outlet_id}` bila butuh data operasional tambahan (harga emas, jumlah counter, daftar CS, koordinat `lat`/`long`, transaksi).
+> - Sebelum endpoint ini mengembalikan 143 baris, admin wajib menjalankan sinkronisasi sekali dari Dashboard **Outlet → Outlet Website → Sync & Simpan** (atau `POST /api/website-outlets/sync`).
+
+#### Contoh pemanggilan (Node.js — API Key + HMAC-SHA256)
+```js
+import crypto from 'node:crypto';
+
+const BASE_URL = 'https://<GATEWAY_HOST>';
+const API_KEY = process.env.RAPIG_API_KEY;       // wajib punya scope "outlets"
+const HMAC_SECRET = process.env.RAPIG_HMAC_SECRET;
+
+const pathWithQuery = '/api/outlets/website?limit=200';
+const timestamp = String(Date.now());
+const nonce = crypto.randomBytes(16).toString('base64url');
+const bodyHash = crypto.createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+const canonical = `GET\n${pathWithQuery}\n${timestamp}\n${nonce}\n${bodyHash}`;
+const signature = crypto.createHmac('sha256', HMAC_SECRET).update(canonical).digest('hex');
+
+const res = await fetch(`${BASE_URL}${pathWithQuery}`, {
+  method: 'GET',
+  headers: {
+    'X-API-Key': API_KEY,
+    'X-Timestamp': timestamp,
+    'X-Nonce': nonce,
+    'X-Signature': signature,
+  },
+});
+const { data, total, stats } = await res.json();
+```
+
+#### Error khusus endpoint ini
+- `405 METHOD_NOT_ALLOWED`: selain `GET` (endpoint bersifat read-only).
+- `403 SCOPE_FORBIDDEN`: API key belum dicentang scope **`outlets`**.
+
 ---
 
 ## 7. API Monitoring CS (`/api/monitoring-cs`)
