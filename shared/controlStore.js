@@ -6,7 +6,7 @@ import { hashPassword } from './passwords.js';
 import { CLUSTERS } from './policies.js';
 
 const ROLE_SCOPES = {
-  admin: ['karyawan', 'transactions'],
+  admin: ['karyawan', 'transactions', 'outlets', 'customer_services', 'monitoring_cs', 'products', 'lms'],
   karyawan: ['karyawan'],
 };
 

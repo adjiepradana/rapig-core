@@ -8,7 +8,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { readFileSync, watch } from 'node:fs';
 import { dirname, basename } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { pipeline } from 'node:stream';
 import { createGzip, constants as zlib } from 'node:zlib';
 import { CLUSTERS, loadPolicies, validatePolicies } from '../shared/policies.js';
@@ -27,7 +27,8 @@ const PORT = Number(process.env.GATEWAY_PORT || 8080);
 const HAS_TLS = Boolean(process.env.TLS_KEY_PATH && process.env.TLS_CERT_PATH);
 const HOST = process.env.GATEWAY_HOST || (HAS_TLS ? '0.0.0.0' : '127.0.0.1');
 const UPSTREAM = { host: process.env.CLUSTER_HOST || '127.0.0.1', port: Number(process.env.CLUSTER_PORT || 9001) };
-const ROUTE_RE = /^\/api\/(karyawan|transactions)(\/[^?#]*)?$/;
+const ROUTE_RE = /^\/api\/(karyawan|transactions|outlets|customer_services|monitoring_cs|products|lms)(\/[^?#]*)?$/;
+const COMPAT_V1_RE = /^\/api\/v1\/(outlets|customer-services)$/;
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
   'transfer-encoding', 'upgrade', 'host', 'content-length']);
 const STRIP_TO_UPSTREAM = new Set(['authorization', 'x-api-key', 'x-signature', 'cookie']);
@@ -258,11 +259,47 @@ async function handle(req, res) {
     }
 
     // /api/nasabah is a short alias; it is governed by the "transactions" cluster policy and scope.
-    const m = ROUTE_RE.exec(pathname.replace(/^\/api\/nasabah(?=\/|$)/, '/api/transactions/nasabah'));
+    if (COMPAT_V1_RE.test(pathname)) {
+      const compatKey = String(process.env.COMPAT_V1_API_KEY || '').trim();
+      if (!compatKey) {
+        return sendJson(res, 503, { success: false, message: 'compatibility v1 endpoint is disabled (COMPAT_V1_API_KEY not set)' });
+      }
+      const compatIps = String(process.env.COMPAT_V1_IP_WHITELIST || '').split(',').map((s) => s.trim()).filter(Boolean);
+      if (compatIps.length && !ipAllowed(ctx.ip, compatIps)) {
+        return sendJson(res, 403, { success: false, message: `IP ${ctx.ip} is not allowed` });
+      }
+      if (req.method !== 'GET') {
+        return sendJson(res, 405, { success: false, message: 'only GET is allowed' });
+      }
+      const given = String(req.headers['x-api-key'] || '');
+      const ok = given && timingSafeEqual(
+        createHash('sha256').update(given).digest(),
+        createHash('sha256').update(compatKey).digest(),
+      );
+      if (!ok) return sendJson(res, 401, { success: false, message: 'Invalid API key' });
+      rateLimit(ipLimiter, `compat:${ctx.ip}`, policies.global.rateLimit, res, 'ip');
+      const resource = pathname.slice('/api/v1/'.length);
+      const upRes = await fetch(`http://${UPSTREAM.host}:${UPSTREAM.port}/internal/compat/v1/${resource}${search}`, {
+        headers: { 'x-internal-token': internalToken, 'x-request-id': ctx.requestId },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const json = await upRes.json().catch(() => ({ success: false, message: 'upstream error' }));
+      if (!upRes.ok) {
+        return sendJson(res, upRes.status, { success: false, message: json?.error?.message ?? 'upstream error' });
+      }
+      return sendJson(res, 200, json);
+    }
+
+    const m = ROUTE_RE.exec(
+      pathname
+        .replace(/^\/api\/nasabah(?=\/|$)/, '/api/transactions/nasabah')
+        .replace(/^\/api\/customer-services(?=\/|$)/, '/api/customer_services')
+        .replace(/^\/api\/monitoring-cs(?=\/|$)/, '/api/monitoring_cs'),
+    );
     if (/^\/api\/(frontoffice|backoffice)(\/|$)/.test(pathname)) {
       throw new GatewayError(410, 'ENDPOINT_MERGED', 'frontoffice and backoffice are one now: use /api/karyawan/employees and /api/karyawan/stats');
     }
-    if (!m) throw new GatewayError(404, 'NOT_FOUND', 'unknown route; use /api/{karyawan|transactions}/...');
+    if (!m) throw new GatewayError(404, 'NOT_FOUND', 'unknown route; use /api/{karyawan|transactions|outlets|customer-services|monitoring-cs|products|lms}/...');
     const cluster = m[1];
     const subPath = m[2] ?? '';
     // Reject dot-segments in raw *and* percent-decoded form (WHATWG URL parsers treat %2e%2e as ..)

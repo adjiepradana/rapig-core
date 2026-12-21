@@ -166,13 +166,13 @@ const cookie = (value, maxAge) =>
 
 const previews = new Map(); // username -> data fetched from an external API, waiting to be committed
 
-async function importBuffer(req, user, buffer, { commit, mapping, source }) {
-  const params = new URLSearchParams({ commit: commit ? 1 : 0, ...(mapping ? { map: mapping } : {}) });
+async function importBuffer(req, user, buffer, { commit, mapping, target, source }) {
+  const params = new URLSearchParams({ commit: commit ? 1 : 0, ...(mapping ? { map: mapping } : {}), ...(target ? { target } : {}) });
   const out = await clusterFetch('POST', `/internal/import?${params}`, { raw: buffer, actor: user.sub, timeoutMs: 300_000 }); // 100 MB takes minutes
   if (commit) {
     const counts = Object.fromEntries(Object.entries(out.clusters).map(([k, v]) => [k, { inserted: v.inserted, updated: v.updated, skipped: v.skipped, failed: v.failed }]));
     await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_IMPORT', detail: {
-      file: source, sha256: createHash('sha256').update(buffer).digest('hex'), rows: out.totalRows, unclassified: out.unclassified, counts,
+      file: source, target: target || 'auto', sha256: createHash('sha256').update(buffer).digest('hex'), rows: out.totalRows, unclassified: out.unclassified, counts,
     } });
   }
   return out;
@@ -341,31 +341,80 @@ async function api(req, res, path, query, user) {
   if (a === 'import' && !b && M === 'POST') {
     const buffer = await readRaw(req, MAX_IMPORT_BYTES);
     return sendJson(res, 200, await importBuffer(req, user, buffer, {
-      commit: query.get('commit') === '1', mapping: query.get('map'), source: String(query.get('name') ?? '').slice(0, 200),
+      commit: query.get('commit') === '1',
+      mapping: query.get('map'),
+      target: query.get('target') || null,
+      source: String(query.get('name') ?? '').slice(0, 200),
     }));
   }
 
   // Pull from an external API. The preview keeps what it fetched, so commit imports exactly that.
   if (a === 'import-api' && !b && M === 'POST') {
-    const { url, headers, path, pageParam, mapping, previewId } = await readJson(req, 64 * 1024);
+    const { url, headers, path, pageParam, mapping, target, previewId } = await readJson(req, 64 * 1024);
     const map = mapping ? JSON.stringify(mapping) : null;
+    const cleanTarget = target ? String(target).trim() : null;
     if (previewId) {
       const kept = previews.get(user.sub);
       if (!kept || kept.id !== previewId) throw new ApiError(410, 'pratinjau kedaluwarsa, tarik ulang');
       previews.delete(user.sub);
       clearTimeout(kept.timer);
-      return sendJson(res, 200, await importBuffer(req, user, kept.buffer, { commit: true, mapping: kept.map, source: kept.source }));
+      return sendJson(res, 200, await importBuffer(req, user, kept.buffer, { commit: true, mapping: kept.map, target: kept.target, source: kept.source }));
     }
     let pulled;
     try { pulled = await pullApi({ url, headers, path: String(path ?? '').trim(), pageParam: String(pageParam ?? '').trim() }); }
     catch (err) { throw err instanceof PullError ? new ApiError(422, err.message) : err; }
-    const out = await importBuffer(req, user, pulled.buffer, { commit: false, mapping: map, source: pulled.source });
+    const out = await importBuffer(req, user, pulled.buffer, { commit: false, mapping: map, target: cleanTarget, source: pulled.source });
     clearTimeout(previews.get(user.sub)?.timer);
     const id = randomUUID();
     const timer = setTimeout(() => previews.delete(user.sub), 15 * 60_000).unref();
-    previews.set(user.sub, { id, timer, buffer: pulled.buffer, map, source: pulled.source });
-    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_PULL', detail: { source: pulled.source, pages: pulled.pages, rows: out.totalRows } });
+    previews.set(user.sub, { id, timer, buffer: pulled.buffer, map, target: cleanTarget, source: pulled.source });
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_PULL', detail: { source: pulled.source, target: cleanTarget || 'auto', pages: pulled.pages, rows: out.totalRows } });
     return sendJson(res, 200, { ...out, previewId: id, pages: pulled.pages });
+  }
+
+  // Ionbit LMS archive control plane (Bagian B).
+  if (a === 'lms') {
+    if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/lms/status', { actor: user.sub }));
+    if (b === 'sync' && M === 'POST') {
+      const body = await readJson(req, 8192);
+      const out = await clusterFetch('POST', '/internal/lms/sync', { body, actor: user.sub, timeoutMs: 300_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'LMS_SYNC', detail: { kind: body.kind ?? 'all', range_date: body.range_date ?? 'this_month' } });
+      return sendJson(res, 200, out);
+    }
+  }
+
+  // Monitoring CS sync control plane (Fase 1: connection test, sync_state, /branches).
+  if (a === 'moncs') {
+    if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/moncs/status', { actor: user.sub }));
+    if (b === 'test' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/moncs/test', { actor: user.sub, timeoutMs: 20_000 }));
+    if (b === 'sync' && M === 'POST') {
+      const body = await readJson(req, 4096);
+      const resource = String(body.resource || 'branches');
+      const out = await clusterFetch('POST', '/internal/moncs/sync', { body: { resource }, actor: user.sub, timeoutMs: 300_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'MONCS_SYNC', detail: out });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'reset-cursor' && M === 'POST') {
+      const body = await readJson(req, 4096);
+      const resource = String(body.resource || '');
+      const out = await clusterFetch('POST', '/internal/moncs/reset-cursor', { body: { resource }, actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'MONCS_RESET_CURSOR', detail: out });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'cutoffs') {
+      if (!c && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/moncs/cutoffs', { actor: user.sub }));
+      if (!c && M === 'POST') {
+        const body = await readJson(req, 4096);
+        const out = await clusterFetch('POST', '/internal/moncs/cutoffs', { body, actor: user.sub });
+        await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'MONCS_CUTOFF_UPSERT', detail: body });
+        return sendJson(res, 200, out);
+      }
+      if (c && M === 'DELETE') {
+        const out = await clusterFetch('DELETE', `/internal/moncs/cutoffs/${encodeURIComponent(c)}`, { actor: user.sub });
+        await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'MONCS_CUTOFF_DELETE', detail: { crm_outlet_id: c } });
+        return sendJson(res, 200, out);
+      }
+    }
   }
 
   // Data browser: /api/data/{cluster}/... -> cluster service (as admin, audited by the cluster)
