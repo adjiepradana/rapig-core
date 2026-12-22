@@ -20,7 +20,7 @@ for (const k of ['RAPIG_MASTER_KEY', 'RAPIG_JWT_SECRET', 'RAPIG_INTERNAL_TOKEN']
 
 const { get, all, run, initDb, closeDb } = await import('../clusters/dbManager.js');
 const { SCHEMA_VERSION } = await import('../clusters/schema.js');
-const { syncIonbitTransactions, getIonbitTxStatus } = await import('../clusters/sync/ionbitTxSync.js');
+const { syncIonbitTransactions, getIonbitTxStatus, getIonbitTxProgress, isWithinHoursWib } = await import('../clusters/sync/ionbitTxSync.js');
 const ionbitTxRepo = await import('../clusters/handlers/ionbitTxRepo.js');
 const karyawanRepo = await import('../clusters/handlers/karyawanRepo.js');
 const { runImport } = await import('../clusters/import/importer.js');
@@ -118,7 +118,32 @@ test('ionbit_transaction_meta sync sends include_type_6=1, resumes gently, masks
 
   const st = await getIonbitTxStatus();
   assert.equal(st.status, 'ok');
+  assert.equal(st.running, false);
+  assert.equal(st.progress?.state, 'done');
+  assert.equal(st.progress?.percent, 100);
+  assert.equal(st.progress?.etaMs, 0);
+  assert.equal(st.progress?.pagesDone, 1);
+  assert.equal(typeof b2.elapsedMs, 'number');
   assert.deepEqual(st.byChannel, { app_rei: 1, tiktok_shop: 1, shopee: 1, beli_type_6: 3, jual_type_1: 0 });
+  assert.equal(st.countByChannel.online, 3);
+  assert.equal(st.countByChannel.offline, 0);
+  assert.equal(st.totalNominal, st.nominalByChannel.app_rei + st.nominalByChannel.tiktok_shop + st.nominalByChannel.shopee);
+  assert.equal(st.nominalByChannel.online, st.totalNominal);
+  assert.equal(st.nominalByChannel.shopee, 2318000);
+  assert.equal(st.nominalByChannel.app_rei, 288000);
+
+  // Separate cursor: auto-sync tick must NOT wipe manual backfill cursor.
+  await syncIonbitTransactions({ range_date: 'all_time', maxPages: 1, perPage: 1 }, { delayMs: 0, retryBaseMs: 1 });
+  const beforeAuto = await getIonbitTxStatus();
+  assert.equal(beforeAuto.cursor?.nextPage, 2);
+  await syncIonbitTransactions({ mode: 'auto', range_date: 'today', maxPages: 5, perPage: 1, restart: true }, { delayMs: 0, retryBaseMs: 1 });
+  const afterAuto = await getIonbitTxStatus();
+  assert.equal(afterAuto.cursor?.nextPage, 2);
+  assert.equal(afterAuto.autoSync.status, 'ok');
+  assert.equal(getIonbitTxProgress().running, false);
+  assert.equal(isWithinHoursWib(''), true);
+  assert.equal(isWithinHoursWib('22-06', new Date('2026-12-22T16:00:00Z')), true);  // 23:00 WIB
+  assert.equal(isWithinHoursWib('22-06', new Date('2026-12-22T06:00:00Z')), false); // 13:00 WIB
 
   // Channel filters & PII masking.
   const online = await callTx('GET', '', 'channel=online', apiKeyActor);
@@ -210,8 +235,8 @@ test('v9 database upgrades cleanly to v10 adding ionbit_transaction_meta and kar
   await run('ALTER TABLE karyawan DROP COLUMN profil_json');
   await run('UPDATE skema SET versi = 9');
   await initDb();
-  assert.equal(SCHEMA_VERSION, 11);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 11);
+  assert.equal(SCHEMA_VERSION, 12);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 12);
   const tables = await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'ionbit_transaction_meta'");
   assert.equal(tables.length, 1);
   const cols = await all("SELECT column_name FROM information_schema.columns WHERE table_name = 'karyawan' AND column_name = 'profil_json'");

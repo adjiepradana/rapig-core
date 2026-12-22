@@ -12,6 +12,7 @@ import { getIonbitConfig, ionbitGet } from './ionbitLmsClient.js';
 
 const SOURCE = 'ionbit';
 const RESOURCE = 'transactions';
+const RESOURCE_BACKFILL = 'transactions_backfill';
 const DEFAULT_DELAY_MS = 300;
 const DEFAULT_MAX_PAGES = 10;
 
@@ -81,10 +82,73 @@ const UPSERT_SUFFIX = `ON CONFLICT (id) DO UPDATE SET
   cs_external_id = COALESCE(excluded.cs_external_id, ionbit_transaction_meta.cs_external_id),
   cs_name = COALESCE(excluded.cs_name, ionbit_transaction_meta.cs_name),
   cs_email = COALESCE(excluded.cs_email, ionbit_transaction_meta.cs_email),
-  synced_at = excluded.synced_at`;
+  synced_at = excluded.synced_at
+WHERE ionbit_transaction_meta.crm_updated_at IS DISTINCT FROM excluded.crm_updated_at
+   OR ionbit_transaction_meta.total_transaction IS DISTINCT FROM excluded.total_transaction
+   OR ionbit_transaction_meta.grand_total_transaction IS DISTINCT FROM excluded.grand_total_transaction
+   OR ionbit_transaction_meta.bonus IS DISTINCT FROM excluded.bonus
+   OR ionbit_transaction_meta.cs_rating IS DISTINCT FROM excluded.cs_rating
+   OR ionbit_transaction_meta.cs_comment IS DISTINCT FROM excluded.cs_comment
+   OR ionbit_transaction_meta.outlet_external_id IS DISTINCT FROM excluded.outlet_external_id
+   OR ionbit_transaction_meta.transaction_type_id IS DISTINCT FROM excluded.transaction_type_id`;
 
 let running = false;
+let cancelRequested = false;
+let liveProgress = null;
 const sleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+
+/** Checks optional WIB hour window spec like "22-06" or "00-07". Empty = always allowed. */
+export function isWithinHoursWib(spec, now = new Date()) {
+  const raw = String(spec ?? '').trim();
+  if (!raw) return true;
+  const m = /^(\d{1,2})\s*-\s*(\d{1,2})$/.exec(raw);
+  if (!m) return true;
+  const start = Number(m[1]) % 24;
+  const end = Number(m[2]) % 24;
+  if (start === end) return true;
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Jakarta' }).format(now)) % 24;
+  return start < end ? (hour >= start && hour < end) : (hour >= start || hour < end);
+}
+
+/** One-time safe migration: copies legacy backfill cursor from `transactions` to `transactions_backfill` if not yet migrated. */
+async function ensureBackfillCursorMigrated() {
+  const bf = await get('SELECT last_cursor FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE_BACKFILL]);
+  if (bf) return bf.last_cursor ?? null;
+  const legacy = await get('SELECT last_cursor, last_status, last_count, last_started_at, last_finished_at, last_error, next_updated_since FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE]);
+  const cursor = legacy?.last_cursor ?? null;
+  if (cursor) {
+    const now = nowIso();
+    await run(
+      `INSERT INTO sync_state (source, resource, last_cursor, last_status, last_count, last_started_at, last_finished_at, last_error, next_updated_since, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (source, resource) DO NOTHING`,
+      [SOURCE, RESOURCE_BACKFILL, cursor, legacy.last_status ?? 'partial', legacy.last_count ?? 0, legacy.last_started_at ?? null, legacy.last_finished_at ?? null, legacy.last_error ?? null, legacy.next_updated_since ?? null, now],
+    );
+  }
+  return cursor;
+}
+
+/** Zero-DB-query progress snapshot for lightweight UI polling. */
+export function getIonbitTxProgress() {
+  return {
+    running,
+    cancelRequested,
+    progress: liveProgress
+      ? {
+          ...liveProgress,
+          elapsedMs: running && liveProgress.startedAtMs ? Date.now() - liveProgress.startedAtMs : liveProgress.elapsedMs,
+        }
+      : null,
+  };
+}
+
+/** Requests a graceful stop after the current page finishes and its cursor is safely saved. */
+export function requestIonbitTxStop() {
+  if (!running) return { running: false, cancelRequested: false };
+  cancelRequested = true;
+  if (liveProgress) liveProgress = { ...liveProgress, cancelRequested: true };
+  return { running: true, cancelRequested: true };
+}
 
 function maskPhone(raw) {
   if (!raw) return null;
@@ -179,34 +243,88 @@ function parseSavedCursor(raw) {
 
 export async function getIonbitTxStatus() {
   const { configured, baseUrl } = getIonbitConfig();
-  const state = await get('SELECT * FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE]);
+  await ensureBackfillCursorMigrated();
+  const [stateAuto, stateBackfill] = await Promise.all([
+    get('SELECT * FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE]),
+    get('SELECT * FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE_BACKFILL]),
+  ]);
+  const state = stateBackfill ?? stateAuto;
   const totals = await get(
     `SELECT COUNT(*) AS total,
+            COALESCE(SUM(total_transaction), 0) AS total_nominal,
             COUNT(*) FILTER (WHERE outlet_external_id = '42') AS app_count,
+            COALESCE(SUM(total_transaction) FILTER (WHERE outlet_external_id = '42'), 0) AS app_nominal,
             COUNT(*) FILTER (WHERE outlet_external_id = '45') AS tiktok_shop_count,
+            COALESCE(SUM(total_transaction) FILTER (WHERE outlet_external_id = '45'), 0) AS tiktok_shop_nominal,
             COUNT(*) FILTER (WHERE outlet_external_id IN ('44', '69')) AS shopee_count,
+            COALESCE(SUM(total_transaction) FILTER (WHERE outlet_external_id IN ('44', '69')), 0) AS shopee_nominal,
+            COUNT(*) FILTER (WHERE outlet_external_id IN ('42', '44', '45', '69')) AS online_count,
+            COALESCE(SUM(total_transaction) FILTER (WHERE outlet_external_id IN ('42', '44', '45', '69')), 0) AS online_nominal,
+            COUNT(*) FILTER (WHERE outlet_external_id = '88') AS event_count,
+            COALESCE(SUM(total_transaction) FILTER (WHERE outlet_external_id = '88'), 0) AS event_nominal,
+            COUNT(*) FILTER (WHERE outlet_external_id = '141') AS admin_sistem_count,
+            COALESCE(SUM(total_transaction) FILTER (WHERE outlet_external_id = '141'), 0) AS admin_sistem_nominal,
+            COUNT(*) FILTER (WHERE outlet_external_id IS NULL OR outlet_external_id NOT IN ('42', '44', '45', '69', '88', '141')) AS offline_count,
+            COALESCE(SUM(total_transaction) FILTER (WHERE outlet_external_id IS NULL OR outlet_external_id NOT IN ('42', '44', '45', '69', '88', '141')), 0) AS offline_nominal,
             COUNT(*) FILTER (WHERE transaction_type_id = 6) AS beli_count,
             COUNT(*) FILTER (WHERE transaction_type_id = 1) AS jual_count
      FROM ionbit_transaction_meta`,
   );
+  const syncHours = String(process.env.IONBIT_TX_SYNC_HOURS ?? '').trim() || null;
   return {
     configured,
     baseUrl,
     syncEnabled: process.env.IONBIT_TX_SYNC_ENABLED === '1',
+    syncRange: process.env.IONBIT_TX_SYNC_RANGE || 'today',
+    syncHours,
     running,
+    cancelRequested,
     status: state?.last_status ?? 'never',
     lastCount: state?.last_count ?? 0,
-    totalSynced: totals?.total ?? 0,
+    totalSynced: Number(totals?.total ?? 0),
+    totalNominal: Number(totals?.total_nominal ?? 0),
     lastStartedAt: state?.last_started_at ?? null,
     lastFinishedAt: state?.last_finished_at ?? null,
     lastError: state?.last_error ?? null,
-    cursor: parseSavedCursor(state?.last_cursor),
+    cursor: parseSavedCursor(stateBackfill?.last_cursor),
+    autoSync: {
+      status: stateAuto?.last_status ?? 'never',
+      lastCount: stateAuto?.last_count ?? 0,
+      lastFinishedAt: stateAuto?.last_finished_at ?? null,
+      lastError: stateAuto?.last_error ?? null,
+    },
+    progress: liveProgress
+      ? {
+          ...liveProgress,
+          elapsedMs: running && liveProgress.startedAtMs ? Date.now() - liveProgress.startedAtMs : liveProgress.elapsedMs,
+        }
+      : null,
     byChannel: {
-      app_rei: totals?.app_count ?? 0,
-      tiktok_shop: totals?.tiktok_shop_count ?? 0,
-      shopee: totals?.shopee_count ?? 0,
-      beli_type_6: totals?.beli_count ?? 0,
-      jual_type_1: totals?.jual_count ?? 0,
+      app_rei: Number(totals?.app_count ?? 0),
+      tiktok_shop: Number(totals?.tiktok_shop_count ?? 0),
+      shopee: Number(totals?.shopee_count ?? 0),
+      beli_type_6: Number(totals?.beli_count ?? 0),
+      jual_type_1: Number(totals?.jual_count ?? 0),
+    },
+    countByChannel: {
+      total: Number(totals?.total ?? 0),
+      app_rei: Number(totals?.app_count ?? 0),
+      tiktok_shop: Number(totals?.tiktok_shop_count ?? 0),
+      shopee: Number(totals?.shopee_count ?? 0),
+      online: Number(totals?.online_count ?? 0),
+      offline: Number(totals?.offline_count ?? 0),
+      event: Number(totals?.event_count ?? 0),
+      admin_sistem: Number(totals?.admin_sistem_count ?? 0),
+    },
+    nominalByChannel: {
+      total: Number(totals?.total_nominal ?? 0),
+      app_rei: Number(totals?.app_nominal ?? 0),
+      tiktok_shop: Number(totals?.tiktok_shop_nominal ?? 0),
+      shopee: Number(totals?.shopee_nominal ?? 0),
+      online: Number(totals?.online_nominal ?? 0),
+      offline: Number(totals?.offline_nominal ?? 0),
+      event: Number(totals?.event_nominal ?? 0),
+      admin_sistem: Number(totals?.admin_sistem_nominal ?? 0),
     },
   };
 }
@@ -215,21 +333,50 @@ export async function resetIonbitTxCursor() {
   await run(
     `UPDATE sync_state SET last_cursor = NULL, next_updated_since = NULL, last_error = NULL, updated_at = ?
      WHERE source = ? AND resource = ?`,
-    [nowIso(), SOURCE, RESOURCE],
+    [nowIso(), SOURCE, RESOURCE_BACKFILL],
   );
-  return { reset: true };
+  return { reset: true, resource: RESOURCE_BACKFILL };
 }
 
 /**
  * Syncs GET /transactions?include_type_6=1 in small, polite, resumable batches.
- * Passing different filter params automatically resets the saved page cursor.
+ * `mode`:
+ *  - 'backfill' (default): uses sync_state resource `transactions_backfill`, safe from scheduler overwrites.
+ *  - 'auto': uses sync_state resource `transactions` (incremental today/yesterday window).
  */
 export async function syncIonbitTransactions(input = {}, opts = {}) {
   if (running) {
     throw Object.assign(new Error('sinkronisasi transaksi Ionbit sedang berjalan'), { status: 409 });
   }
+  const mode = input.mode === 'auto' ? 'auto' : 'backfill';
+  const resourceKey = mode === 'auto' ? RESOURCE : RESOURCE_BACKFILL;
   running = true;
+  cancelRequested = false;
+  const startedMs = Date.now();
   const startedAt = nowIso();
+  liveProgress = {
+    state: 'running',
+    mode,
+    rangeKey: null,
+    startPage: 1,
+    currentPage: 0,
+    lastPage: null,
+    pagesDone: 0,
+    pagesTarget: Math.min(Math.max(parseInt(input.maxPages ?? process.env.IONBIT_TX_MAX_PAGES ?? String(DEFAULT_MAX_PAGES), 10) || DEFAULT_MAX_PAGES, 1), 100),
+    rowsFetched: 0,
+    remoteTotal: null,
+    startedAtMs: startedMs,
+    elapsedMs: 0,
+    avgMsPerPage: null,
+    etaMs: null,
+    totalEtaMs: null,
+    percent: 0,
+    hasMore: null,
+    cancelled: false,
+    cancelRequested: false,
+    error: null,
+  };
+  if (mode === 'backfill') await ensureBackfillCursorMigrated();
   await run(
     `INSERT INTO sync_state (source, resource, last_started_at, last_status, last_error, updated_at)
      VALUES (?, ?, ?, 'running', NULL, ?)
@@ -238,11 +385,11 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
        last_status = 'running',
        last_error = NULL,
        updated_at = excluded.updated_at`,
-    [SOURCE, RESOURCE, startedAt, startedAt],
+    [SOURCE, resourceKey, startedAt, startedAt],
   );
   try {
     const { params, rangeKey, filterKey } = buildFilterKey(input);
-    const state = await get('SELECT last_cursor FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE]);
+    const state = await get('SELECT last_cursor FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, resourceKey]);
     const saved = input.restart ? null : parseSavedCursor(state?.last_cursor);
     const startPage = saved && saved.filterKey === filterKey && Number.isSafeInteger(saved.nextPage) && saved.nextPage >= 1
       ? saved.nextPage
@@ -252,6 +399,7 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
     const maxPages = Math.min(Math.max(parseInt(input.maxPages ?? process.env.IONBIT_TX_MAX_PAGES ?? String(DEFAULT_MAX_PAGES), 10) || DEFAULT_MAX_PAGES, 1), 100);
     const delayMs = opts.delayMs ?? Math.max(parseInt(process.env.IONBIT_SYNC_DELAY_MS ?? String(DEFAULT_DELAY_MS), 10) || 0, 0);
     const now = nowIso();
+    liveProgress = { ...liveProgress, rangeKey, startPage, pagesTarget: maxPages };
 
     let pagesFetched = 0;
     let totalFetched = 0;
@@ -260,8 +408,15 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
     let hasMore = false;
     let nextPage = 1;
     let remoteTotal = null;
+    let cancelled = false;
 
     for (let i = 0; i < maxPages; i++) {
+      if (cancelRequested) {
+        cancelled = true;
+        hasMore = i > 0 ? hasMore : Boolean(saved && saved.filterKey === filterKey);
+        if (i === 0) nextPage = startPage;
+        break;
+      }
       currentPage = startPage + i;
       if (i > 0 && delayMs > 0) await sleep(delayMs);
 
@@ -283,6 +438,26 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
         await transaction(() => bulkInsert('ionbit_transaction_meta', UPSERT_TYPES, rows, UPSERT_SUFFIX));
       }
 
+      const elapsedMs = Date.now() - startedMs;
+      const batchTarget = Math.max(pagesFetched, Math.min(maxPages, Math.max(1, lastPage - startPage + 1)));
+      const avgMsPerPage = Math.round(elapsedMs / pagesFetched);
+      const etaMs = Math.max(0, batchTarget - pagesFetched) * avgMsPerPage;
+      const totalEtaMs = Math.max(0, lastPage - currentPage) * avgMsPerPage;
+      liveProgress = {
+        ...liveProgress,
+        currentPage,
+        lastPage,
+        pagesDone: pagesFetched,
+        pagesTarget: batchTarget,
+        rowsFetched: totalFetched,
+        remoteTotal,
+        elapsedMs,
+        avgMsPerPage,
+        etaMs,
+        totalEtaMs,
+        percent: Math.min(100, Math.round((pagesFetched / batchTarget) * 100)),
+      };
+
       if (!rawRows.length || currentPage >= lastPage) {
         hasMore = false;
         break;
@@ -290,15 +465,39 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
       hasMore = true;
       nextPage = currentPage + 1;
 
-      // Persist progress after every page so a crash or restart resumes cleanly.
+      // Persist progress after every page so a crash, stop, or restart resumes cleanly.
       const prog = JSON.stringify({ filterKey, rangeKey, nextPage, lastPage, remoteTotal });
       await run('UPDATE sync_state SET last_cursor = ?, updated_at = ? WHERE source = ? AND resource = ?',
-        [prog, nowIso(), SOURCE, RESOURCE]);
+        [prog, nowIso(), SOURCE, resourceKey]);
+
+      if (cancelRequested) {
+        cancelled = true;
+        break;
+      }
     }
 
     const { n: totalInDb } = await get('SELECT COUNT(*) AS n FROM ionbit_transaction_meta');
     const finishedAt = nowIso();
+    const totalElapsedMs = Date.now() - startedMs;
     const cursorVal = hasMore ? JSON.stringify({ filterKey, rangeKey, nextPage, lastPage, remoteTotal }) : null;
+    liveProgress = {
+      ...liveProgress,
+      state: cancelled ? 'stopped' : 'done',
+      currentPage,
+      lastPage,
+      pagesDone: pagesFetched,
+      pagesTarget: Math.max(pagesFetched, 1),
+      rowsFetched: totalFetched,
+      remoteTotal,
+      elapsedMs: totalElapsedMs,
+      etaMs: 0,
+      totalEtaMs: hasMore && liveProgress.avgMsPerPage !== null ? Math.max(0, lastPage - currentPage) * liveProgress.avgMsPerPage : 0,
+      percent: cancelled ? liveProgress.percent : 100,
+      hasMore,
+      cancelled,
+      cancelRequested: false,
+      error: null,
+    };
     await run(
       `UPDATE sync_state SET
          last_finished_at = ?,
@@ -310,10 +509,11 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
          next_updated_since = COALESCE(?, next_updated_since),
          updated_at = ?
        WHERE source = ? AND resource = ?`,
-      [finishedAt, hasMore ? 'partial' : 'ok', totalFetched, totalInDb, cursorVal, hasMore ? null : finishedAt, finishedAt, SOURCE, RESOURCE],
+      [finishedAt, hasMore ? 'partial' : 'ok', totalFetched, totalInDb, cursorVal, hasMore ? null : finishedAt, finishedAt, SOURCE, resourceKey],
     );
     return {
-      resource: RESOURCE,
+      resource: resourceKey,
+      mode,
       rangeKey,
       startPage,
       lastFetchedPage: currentPage,
@@ -321,27 +521,39 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
       pagesFetched,
       totalFetched,
       hasMore,
+      cancelled,
       nextPage: hasMore ? nextPage : null,
       remoteTotal,
       totalInDb,
+      elapsedMs: totalElapsedMs,
       syncedAt: finishedAt,
     };
   } catch (err) {
     const msg = String(err?.message ?? err).slice(0, 500);
+    liveProgress = {
+      ...liveProgress,
+      state: 'error',
+      elapsedMs: Date.now() - startedMs,
+      etaMs: null,
+      cancelRequested: false,
+      error: msg,
+    };
     await run(
       `UPDATE sync_state SET last_finished_at = ?, last_status = 'error', last_error = ?, updated_at = ?
        WHERE source = ? AND resource = ?`,
-      [nowIso(), msg, nowIso(), SOURCE, RESOURCE],
+      [nowIso(), msg, nowIso(), SOURCE, resourceKey],
     );
     throw err;
   } finally {
     running = false;
+    cancelRequested = false;
   }
 }
 
 /**
  * Opt-in gentle scheduler (enabled only when IONBIT_TX_SYNC_ENABLED=1).
- * Syncs only recent window (default range_date='today', maxPages=5, delayMs=500) to keep server load minimal.
+ * Runs in mode='auto' (`resource='transactions'`) so it never overwrites the manual backfill cursor.
+ * Optional IONBIT_TX_SYNC_HOURS (e.g. "22-06" in WIB) limits scheduled runs to off-peak hours.
  */
 export function startIonbitTxScheduler() {
   if (process.env.IONBIT_TX_SYNC_ENABLED !== '1') return () => {};
@@ -354,14 +566,16 @@ export function startIonbitTxScheduler() {
   const rangeDate = process.env.IONBIT_TX_SYNC_RANGE || 'today';
   const maxPages = Math.min(Math.max(parseInt(process.env.IONBIT_TX_SYNC_MAX_PAGES ?? '5', 10) || 5, 1), 20);
   const delayMs = Math.max(parseInt(process.env.IONBIT_SYNC_DELAY_MS ?? '500', 10) || 500, 100);
+  const hoursSpec = String(process.env.IONBIT_TX_SYNC_HOURS ?? '').trim();
   let stopped = false;
 
   const timer = setInterval(async () => {
     if (stopped || running) return;
-    try { await syncIonbitTransactions({ range_date: rangeDate, maxPages, restart: true }, { delayMs }); }
+    if (hoursSpec && !isWithinHoursWib(hoursSpec)) return;
+    try { await syncIonbitTransactions({ mode: 'auto', range_date: rangeDate, maxPages, restart: true }, { delayMs }); }
     catch (err) { console.error('[ionbit-tx] scheduled sync failed:', err.message); }
   }, intervalMs);
   timer.unref();
-  console.log(`[ionbit-tx] auto-sync scheduler active (range=${rangeDate}, interval=${intervalMs}ms, maxPages=${maxPages})`);
+  console.log(`[ionbit-tx] auto-sync scheduler active (range=${rangeDate}, interval=${intervalMs}ms, maxPages=${maxPages}, hours=${hoursSpec || '24h'})`);
   return () => { stopped = true; clearInterval(timer); };
 }

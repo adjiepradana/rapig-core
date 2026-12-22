@@ -491,10 +491,16 @@ async function loadPolicies(fill = true) {
 const krState = { filters: {}, offset: 0, limit: 25 };
 async function loadKaryawan() {
   const { include_sensitive, ...filters } = krState.filters;
-  const [list, stats] = await Promise.all([
+  const [list, stats, syncSt] = await Promise.all([
     api('GET', `/api/data/karyawan/employees?${qs({ ...filters, include_sensitive, limit: krState.limit, offset: krState.offset })}`),
     api('GET', `/api/data/karyawan/stats?${qs({ ...filters, group_by: $('#kr-group').value })}`),
+    api('GET', '/api/staff-cs/status'),
   ]);
+  const errTxt = syncSt.lastError ? ` · Error: ${syncSt.lastError}` : '';
+  $('#kr-sync-status').textContent = syncSt.configured
+    ? `STAFF_API_KEY aktif (${syncSt.baseUrl}) · Total DB: ${fmtNum(list.total)} · Status: ${syncSt.lastStatus} · Terakhir sync: ${fmtTime(syncSt.lastFinishedAt)}${errTxt}`
+    : `STAFF_API_KEY belum diisi di .env server (${syncSt.baseUrl}) · Total DB: ${fmtNum(list.total)}`;
+  $('#kr-sync-api').disabled = !syncSt.configured || syncSt.running;
   renderTable($('#kr-table'), [
     { label: 'NIP', key: 'nip' },
     { label: 'Nama', key: 'nama_lengkap' },
@@ -527,8 +533,10 @@ async function deactivateKaryawan(r) {
 
 const txState = { filters: {}, offset: 0, limit: 25 };
 const tuState = { filters: {}, offset: 0, limit: 15 };
-const itxState = { filters: {}, offset: 0, limit: 25 };
+const itxState = { filters: {}, offset: 0, limit: 25, pollTimer: null };
 const ITX_CHANNEL_LABEL = {
+  online: 'Online (App + Marketplace)',
+  marketplace: 'Marketplace (TikTok + Shopee)',
   app: 'App REI',
   tiktok_shop: 'TikTok Shop',
   shopee: 'Shopee',
@@ -537,26 +545,183 @@ const ITX_CHANNEL_LABEL = {
   offline: 'Toko fisik',
 };
 
+function fmtDuration(ms) {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '–';
+  if (ms < 1000) return '< 1 dtk';
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec} dtk`;
+  const jam = Math.floor(totalSec / 3600);
+  const mnt = Math.floor((totalSec % 3600) / 60);
+  const dtk = totalSec % 60;
+  if (jam > 0) return `${jam} jam ${mnt} mnt`;
+  return dtk > 0 ? `${mnt} mnt ${dtk} dtk` : `${mnt} mnt`;
+}
+
+function stopItxPolling() {
+  if (itxState.pollTimer) {
+    clearInterval(itxState.pollTimer);
+    itxState.pollTimer = null;
+  }
+}
+
+function renderItxProgress(prog, isRunning) {
+  const wrap = $('#itx-progress-wrap');
+  const bar = $('#itx-progress-bar');
+  const label = $('#itx-progress-label');
+  const eta = $('#itx-progress-eta');
+  const meta = $('#itx-progress-meta');
+  if (!wrap || !bar) return;
+
+  if (!prog && !isRunning) {
+    wrap.hidden = true;
+    wrap.classList.remove('is-done', 'is-error');
+    return;
+  }
+  wrap.hidden = false;
+  wrap.classList.remove('is-done', 'is-error');
+
+  if (isRunning || prog?.state === 'running') {
+    const done = prog?.pagesDone ?? 0;
+    const target = prog?.pagesTarget ?? 0;
+    if (done > 0 && target > 0) {
+      bar.value = prog.percent ?? Math.min(100, Math.round((done / target) * 100));
+      const allPage = prog.lastPage ? ` (hal. ${fmtNum(prog.currentPage)}/${fmtNum(prog.lastPage)} total)` : '';
+      label.textContent = `Menarik halaman ${fmtNum(done)}/${fmtNum(target)}${allPage} · ${fmtNum(prog.rowsFetched ?? 0)} baris · ${bar.value}%`;
+      const etaTxt = prog.etaMs !== null ? `~${fmtDuration(prog.etaMs)}` : 'menghitung…';
+      eta.textContent = `Berjalan: ${fmtDuration(prog.elapsedMs)} · Sisa batch: ${etaTxt}`;
+      const speedTxt = prog.avgMsPerPage ? `Kecepatan: ${(prog.avgMsPerPage / 1000).toFixed(1)} dtk/hal.` : '';
+      const allEtaTxt = prog.totalEtaMs && prog.totalEtaMs > (prog.etaMs ?? 0)
+        ? ` · Estimasi selesai seluruh rentang (${fmtNum(prog.remoteTotal ?? '?')} baris): ~${fmtDuration(prog.totalEtaMs)}`
+        : '';
+      meta.textContent = `${speedTxt}${allEtaTxt}`;
+    } else {
+      bar.removeAttribute('value'); // indeterminate until page 1 finishes
+      label.textContent = 'Menghubungi Ionbit & mengambil halaman pertama…';
+      eta.textContent = `Berjalan: ${fmtDuration(prog?.elapsedMs ?? 0)} · Estimasi dihitung setelah hal. 1`;
+      meta.textContent = target ? `Target batch: maks ${fmtNum(target)} halaman (100 baris/hal., jeda 300 ms agar ringan di server).` : '';
+    }
+    return;
+  }
+
+  if (prog?.state === 'done') {
+    wrap.classList.add('is-done');
+    bar.value = 100;
+    label.textContent = prog.hasMore
+      ? `Batch selesai: ${fmtNum(prog.rowsFetched)} baris (${fmtNum(prog.pagesDone)} hal.) — lanjut hal. ${fmtNum((prog.currentPage ?? 0) + 1)}/${fmtNum(prog.lastPage ?? '?')}`
+      : `Sync selesai: ${fmtNum(prog.rowsFetched)} baris (${fmtNum(prog.pagesDone)} hal.)`;
+    eta.textContent = `Durasi: ${fmtDuration(prog.elapsedMs)}`;
+    meta.textContent = prog.hasMore && prog.totalEtaMs
+      ? `Sisa seluruh rentang diperkirakan ~${fmtDuration(prog.totalEtaMs)}. Klik "Sync batch" lagi untuk melanjutkan.`
+      : 'Seluruh halaman untuk rentang ini sudah tersinkron.';
+    return;
+  }
+
+  if (prog?.state === 'stopped') {
+    wrap.classList.add('is-done');
+    bar.value = prog.percent ?? 0;
+    label.textContent = prog.hasMore
+      ? `Batch dihentikan aman: ${fmtNum(prog.rowsFetched)} baris (${fmtNum(prog.pagesDone)} hal.) — lanjut hal. ${fmtNum((prog.currentPage ?? 0) + 1)}/${fmtNum(prog.lastPage ?? '?')}`
+      : `Batch dihentikan: ${fmtNum(prog.rowsFetched)} baris (${fmtNum(prog.pagesDone)} hal.)`;
+    eta.textContent = `Durasi: ${fmtDuration(prog.elapsedMs)}`;
+    meta.textContent = 'Cursor tersimpan rapi. Klik "Sync batch" lagi kapan saja untuk melanjutkan.';
+    return;
+  }
+
+  if (prog?.state === 'error') {
+    wrap.classList.add('is-error');
+    bar.value = prog.percent ?? 0;
+    label.textContent = 'Sinkronisasi gagal';
+    eta.textContent = `Berhenti setelah ${fmtDuration(prog.elapsedMs)}`;
+    meta.textContent = prog.error ?? 'Terjadi kesalahan saat menarik data dari Ionbit.';
+  }
+}
+
+function startItxPolling() {
+  if (itxState.pollTimer) return;
+  itxState.pollTimer = setInterval(async () => {
+    const panel = document.querySelector('[data-panel="transactions"]');
+    if (!panel || panel.hidden || document.hidden) {
+      if (!panel || panel.hidden) stopItxPolling();
+      return;
+    }
+    try {
+      const st = await api('GET', '/api/ionbit-tx/progress');
+      renderItxProgress(st.progress, st.running);
+      const stopBtn = $('#itx-stop-btn');
+      if (stopBtn) {
+        stopBtn.hidden = !st.running;
+        stopBtn.disabled = Boolean(st.cancelRequested);
+        stopBtn.textContent = st.cancelRequested ? 'Menghentikan…' : 'Hentikan batch';
+      }
+      if (!st.running) {
+        stopItxPolling();
+        loadIonbitTx().catch(fail);
+      }
+    } catch { /* keep polling quietly during transient hiccup */ }
+  }, 2000);
+}
+
 async function loadIonbitTx() {
-  const [st, list] = await Promise.all([
+  const [st, list, fStats] = await Promise.all([
     api('GET', '/api/ionbit-tx/status'),
     api('GET', `/api/data/transactions/ionbit?${qs({ ...itxState.filters, limit: itxState.limit, offset: itxState.offset })}`),
+    api('GET', `/api/data/transactions/ionbit/stats?${qs(itxState.filters)}`),
   ]);
   const cursorTxt = st.cursor?.nextPage
     ? ` · Lanjut dari hal. ${fmtNum(st.cursor.nextPage)}/${fmtNum(st.cursor.lastPage ?? '?')} (${st.cursor.rangeKey})`
     : '';
+  const hoursTxt = st.syncHours ? ` (${st.syncHours} WIB)` : ' (24 jam)';
+  const autoTxt = st.syncEnabled
+    ? ` · Auto-sync: aktif [${st.syncRange ?? 'today'}]${hoursTxt} (${st.autoSync?.status ?? 'never'})`
+    : ' · Auto-sync: manual';
   const errTxt = st.lastError ? ` · Error: ${st.lastError}` : '';
   $('#itx-config-info').textContent = st.configured
-    ? `Terkonfigurasi · ${st.baseUrl} · Status: ${st.status} · Auto-sync: ${st.syncEnabled ? 'aktif' : 'manual'}${cursorTxt}${errTxt}`
+    ? `Terkonfigurasi · ${st.baseUrl} · Backfill: ${st.status}${autoTxt}${cursorTxt}${errTxt}`
     : `IONBIT_API_KEY belum diisi di .env server (${st.baseUrl})`;
   $('#itx-sync-btn').disabled = !st.configured || st.running;
-  $('#itx-reset-cursor').disabled = !st.cursor;
-  $('#itx-kpis').replaceChildren(
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.totalSynced)), h('span', {}, 'Total arsip Ionbit')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.byChannel?.app_rei ?? 0)), h('span', {}, 'App REI (42)')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.byChannel?.tiktok_shop ?? 0)), h('span', {}, 'TikTok Shop (45)')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.byChannel?.shopee ?? 0)), h('span', {}, 'Shopee (44/69)')),
+  $('#itx-reset-cursor').disabled = !st.cursor || st.running;
+  const stopBtn = $('#itx-stop-btn');
+  if (stopBtn) {
+    stopBtn.hidden = !st.running;
+    stopBtn.disabled = Boolean(st.cancelRequested);
+    stopBtn.textContent = st.cancelRequested ? 'Menghentikan…' : 'Hentikan batch';
+  }
+  if (st.running) {
+    renderItxProgress(st.progress, true);
+    startItxPolling();
+  } else if (st.progress?.state === 'done' || st.progress?.state === 'stopped' || st.progress?.state === 'error') {
+    renderItxProgress(st.progress, false);
+  }
+  const activeChannel = itxState.filters.channel ?? '';
+  const pickChannel = (channel) => () => {
+    const form = $('#itx-filters');
+    form.elements.channel.value = channel && activeChannel === channel ? '' : channel;
+    itxState.filters = formObj(form);
+    itxState.offset = 0;
+    loadIonbitTx().catch(fail);
+  };
+  const cnt = st.countByChannel ?? {};
+  const nom = st.nominalByChannel ?? {};
+  const kpiBtn = (channel, value, nominal, label) => h('button', {
+    type: 'button',
+    class: `card stat stat-btn${activeChannel === channel ? ' active' : ''}`,
+    onclick: pickChannel(channel),
+  },
+    h('strong', {}, fmtNum(value)),
+    h('span', { class: 'stat-nominal' }, fmtRp(Number(nominal ?? 0))),
+    h('span', {}, label),
   );
+  $('#itx-kpis').replaceChildren(
+    kpiBtn('', st.totalSynced, st.totalNominal ?? nom.total ?? 0, 'Total arsip Ionbit'),
+    kpiBtn('offline', cnt.offline ?? 0, nom.offline ?? 0, 'Toko fisik (offline)'),
+    kpiBtn('online', cnt.online ?? 0, nom.online ?? 0, 'Online (App + Marketplace)'),
+    kpiBtn('app', cnt.app_rei ?? st.byChannel?.app_rei ?? 0, nom.app_rei ?? 0, 'App REI (42)'),
+    kpiBtn('tiktok_shop', cnt.tiktok_shop ?? st.byChannel?.tiktok_shop ?? 0, nom.tiktok_shop ?? 0, 'TikTok Shop (45)'),
+    kpiBtn('shopee', cnt.shopee ?? st.byChannel?.shopee ?? 0, nom.shopee ?? 0, 'Shopee (44/69)'),
+  );
+  const filterNote = activeChannel ? ` · Platform: ${ITX_CHANNEL_LABEL[activeChannel] ?? activeChannel}` : '';
+  const nominalNote = fStats?.total_nominal !== undefined ? ` · Nominal: ${fmtRp(Number(fStats.total_nominal))}` : '';
+  $('#itx-total-badge').textContent = `Total: ${fmtNum(list.total)} baris${nominalNote}${filterNote}`;
   renderTable($('#itx-table'), [
     { label: 'Kode', fmt: (r) => h('button', { class: 'link', onclick: () => openIonbitTxDetail(r.id) }, r.transaction_code ?? `#${r.id}`) },
     { label: 'Tanggal', key: 'date' },
@@ -590,7 +755,6 @@ async function openIonbitTxDetail(id) {
     $('#itx-detail').hidden = false;
   } catch (err) { fail(err); }
 }
-
 async function loadTransactions() {
   const f = { ...txState.filters };
   if (f.to) f.to = new Date(new Date(f.to).getTime() + 86400000).toISOString().slice(0, 10); // inclusive end date
@@ -625,7 +789,6 @@ async function loadTransactions() {
     { label: 'Terdaftar', fmt: (r) => fmtTime(r.created_at) },
   ], users.data);
   renderPager($('#tu-pager'), users, (o) => { tuState.offset = o; loadTransactions().catch(fail); });
-  await loadIonbitTx();
 }
 
 /* ------------------------------------------------------------------ bulk import */
@@ -999,25 +1162,56 @@ async function openOutletDetail(id) {
 /* ------------------------------------------------------------------ customer services */
 
 const csState = { filters: {}, offset: 0, limit: 25 };
+const CS_ROLE_PILL = {
+  cs: 'status-up',
+  koordinator: 'status-warn',
+  vice_head: 'status-warn',
+  headstore: 'status-down',
+  finance: 'status-up',
+  checker: 'status-warn',
+};
 async function loadCustomerServices() {
-  const [list, st] = await Promise.all([
+  const [list, st, syncSt] = await Promise.all([
     api('GET', `/api/data/customer_services?${qs({ ...csState.filters, limit: csState.limit, offset: csState.offset })}`),
     api('GET', '/api/data/customer_services/stats'),
+    api('GET', '/api/staff-cs/status'),
   ]);
+  const errTxt = syncSt.lastError ? ` · Error: ${syncSt.lastError}` : '';
+  $('#cs-sync-status').textContent = syncSt.configured
+    ? `STAFF_API_KEY aktif (${syncSt.baseUrl}) · Status: ${syncSt.lastStatus} · Terakhir sync: ${fmtTime(syncSt.lastFinishedAt)}${errTxt}`
+    : `STAFF_API_KEY belum diisi di .env server (${syncSt.baseUrl}) — gunakan "Sync dari Karyawan lokal" · Status: ${syncSt.lastStatus} · Terakhir sync: ${fmtTime(syncSt.lastFinishedAt)}${errTxt}`;
+  $('#cs-sync-api').disabled = !syncSt.configured || syncSt.running;
+  $('#cs-sync-local').disabled = syncSt.running;
+  const br = st.byRole ?? {};
+  const bra = st.byRoleAktif ?? {};
+  const pickRole = (role) => () => {
+    const form = $('#cs-filters');
+    form.elements.role.value = csState.filters.role === role ? '' : role;
+    csState.filters = formObj(form);
+    csState.offset = 0;
+    loadCustomerServices().catch(fail);
+  };
+  const roleCard = (role, label) => h('button', {
+    type: 'button',
+    class: `card stat stat-btn${csState.filters.role === role ? ' active' : ''}`,
+    onclick: pickRole(role),
+  }, h('strong', {}, fmtNum(br[role] ?? 0)), h('span', {}, `${label} (${fmtNum(bra[role] ?? 0)} aktif)`));
   $('#cs-kpis').replaceChildren(
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total CS')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.aktif)), h('span', {}, 'CS aktif')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.linkedOutlet)), h('span', {}, 'Ter-link outlet')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.withoutOutlet)), h('span', {}, `Tanpa outlet (${fmtNum(st.withoutEmail)} tanpa email)`)),
+    roleCard('cs', 'CS'),
+    roleCard('koordinator', 'Koordinator'),
+    roleCard('vice_head', 'Vice Head'),
+    roleCard('headstore', 'Head Store'),
+    roleCard('finance', 'Finance'),
+    roleCard('checker', 'Checker'),
   );
+  $('#cs-total-badge').textContent = `Total: ${fmtNum(st.total)} (${fmtNum(st.aktif)} aktif)`;
   renderTable($('#cs-table'), [
-    { label: 'ID Ionbit', key: 'external_id' },
-    { label: 'Nama', fmt: (r) => h('button', { class: 'link', onclick: () => openCustomerServiceDetail(r.id) }, r.name) },
-    { label: 'Email', key: 'email' },
     { label: 'NIP', key: 'nip' },
-    { label: 'Outlet', fmt: (r) => r.outlet?.name ? r.outlet.name : h('span', { class: 'pill status-warn' }, 'tanpa outlet') },
-    { label: 'ID Outlet', fmt: (r) => r.outlet?.id ?? '–' },
-    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-down'}` }, r.status_aktif ? 'aktif' : 'nonaktif') },
+    { label: 'Nama Karyawan', fmt: (r) => h('button', { class: 'link', onclick: () => openCustomerServiceDetail(r.id) }, r.name) },
+    { label: 'Cabang', fmt: (r) => (r.outlet?.name ? r.outlet.name : '–') },
+    { label: 'Jabatan', fmt: (r) => (r.jabatan ? h('span', { class: `pill ${CS_ROLE_PILL[r.role] ?? ''}` }, r.jabatan) : '–') },
+    { label: 'Role', key: 'role' },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-down'}` }, r.status_aktif ? 'Aktif' : 'Nonaktif') },
   ], list.data);
   renderPager($('#cs-pager'), list, (o) => { csState.offset = o; loadCustomerServices().catch(fail); });
 }
@@ -1027,8 +1221,9 @@ async function openCustomerServiceDetail(id) {
     const { data: c } = await api('GET', `/api/data/customer_services/${id}`);
     $('#cs-detail-title').textContent = c.name;
     $('#cs-detail-body').replaceChildren(
-      h('p', { class: 'muted' }, `ID Ionbit: ${c.external_id ?? '–'} · MonCS Staff ID: ${c.moncs_staff_id ?? '–'} · NIP: ${c.nip ?? '–'} · Email: ${c.email ?? '–'}`),
-      h('p', { class: 'muted' }, `Outlet: ${c.outlet?.name ?? 'tanpa outlet'} (ID: ${c.outlet?.id ?? '–'}) · Karyawan ID: ${c.karyawan_id ?? '–'} · Dibuat di CRM: ${fmtTime(c.crm_created_at)}`),
+      h('p', { class: 'muted' }, `NIP: ${c.nip ?? '–'} · Jabatan: ${c.jabatan ?? '–'} · Role: ${c.role ?? '–'} · Status: ${c.status_aktif ? 'Aktif' : 'Nonaktif'}`),
+      h('p', { class: 'muted' }, `Cabang: ${c.outlet?.name ?? '–'} (ID Outlet: ${c.outlet?.id ?? '–'}) · Email: ${c.email ?? '–'}`),
+      h('p', { class: 'muted' }, `ID Ionbit: ${c.external_id ?? '–'} · MonCS Staff ID: ${c.moncs_staff_id ?? '–'} · Karyawan ID: ${c.karyawan_id ?? '–'}`),
       h('div', { class: 'actions' },
         h('button', {
           class: 'btn small',
@@ -1525,7 +1720,43 @@ function bindForms() {
       await loadOutlets();
     } catch (err) { fail(err); }
   });
-  $('#cs-filters').addEventListener('submit', (e) => { e.preventDefault(); csState.filters = formObj(e.target); csState.offset = 0; loadCustomerServices().catch(fail); });
+  const applyCsFilters = () => { csState.filters = formObj($('#cs-filters')); csState.offset = 0; loadCustomerServices().catch(fail); };
+  $('#cs-filters').addEventListener('submit', (e) => { e.preventDefault(); applyCsFilters(); });
+  $('#cs-filters').elements.role.addEventListener('change', applyCsFilters);
+  $('#cs-filters').elements.status_aktif.addEventListener('change', applyCsFilters);
+  $('#cs-sync-api').addEventListener('click', async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    try {
+      const out = await api('POST', '/api/staff-cs/sync', {});
+      const offTxt = out.deactivated ? `, ${fmtNum(out.deactivated)} dinonaktifkan` : '';
+      toast(`Sync API Staff selesai: ${fmtNum(out.totalFrontliner)} baris (CS ${out.byRole.cs}, Koord ${out.byRole.koordinator}, Vice ${out.byRole.vice_head}, Head ${out.byRole.headstore}, Finance ${out.byRole.finance}, Checker ${out.byRole.checker}${offTxt})`);
+      await loadCustomerServices();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
+  $('#cs-sync-local').addEventListener('click', async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    try {
+      const out = await api('POST', '/api/staff-cs/sync-local', {});
+      const offTxt = out.deactivated ? `, ${fmtNum(out.deactivated)} dinonaktifkan` : '';
+      toast(`Sync dari Karyawan lokal selesai: ${fmtNum(out.totalFrontliner)} baris (CS ${out.byRole.cs}, Koord ${out.byRole.koordinator}, Vice ${out.byRole.vice_head}, Head ${out.byRole.headstore}, Finance ${out.byRole.finance}, Checker ${out.byRole.checker}${offTxt})`);
+      await loadCustomerServices();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
+  $('#cs-prune-ionbit').addEventListener('click', async (e) => {
+    if (!confirm('Hapus seluruh data CS lama dari Ionbit (yang tanpa NIP dan tanpa tautan Monitoring CS)?')) return;
+    const btn = e.target;
+    btn.disabled = true;
+    try {
+      const out = await api('POST', '/api/staff-cs/prune-ionbit', {});
+      toast(`${fmtNum(out.deleted)} CS Ionbit lama dihapus · tersisa ${fmtNum(out.remaining)}`);
+      await loadCustomerServices();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
   $('#cs-import').addEventListener('click', () => {
     $('#api-form').elements.target.value = 'customer_services';
     showTab('import');
@@ -1609,6 +1840,19 @@ function bindForms() {
 
   $('#kr-filters').addEventListener('submit', (e) => { e.preventDefault(); krState.filters = formObj(e.target); krState.offset = 0; loadKaryawan().catch(fail); });
   $('#kr-group').addEventListener('change', () => loadKaryawan().catch(fail));
+  $('#kr-sync-api').addEventListener('click', async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = 'Menyinkronkan…';
+    try {
+      const out = await api('POST', '/api/staff-cs/sync', {});
+      const kr = out.karyawanImport ?? {};
+      toast(`Sync API Staff selesai: ${fmtNum(out.staffFetched)} ditarik (baru ${fmtNum(kr.inserted ?? 0)}, update ${fmtNum(kr.updated ?? 0)}, sama ${fmtNum(kr.skipped ?? 0)}) · ${fmtNum(out.totalFrontliner)} masuk cluster CS`);
+      await loadKaryawan();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; btn.textContent = prev; }
+  });
   $('#kr-create').addEventListener('submit', async (e) => {
     e.preventDefault();
     const { nik, alamat, no_rekening, ...rest } = formObj(e.target);
@@ -1623,27 +1867,59 @@ function bindForms() {
 
   $('#tx-filters').addEventListener('submit', (e) => { e.preventDefault(); txState.filters = formObj(e.target); txState.offset = 0; loadTransactions().catch(fail); });
   $('#tu-filters').addEventListener('submit', (e) => { e.preventDefault(); tuState.filters = formObj(e.target); tuState.offset = 0; loadTransactions().catch(fail); });
-  $('#itx-filters').addEventListener('submit', (e) => { e.preventDefault(); itxState.filters = formObj(e.target); itxState.offset = 0; loadIonbitTx().catch(fail); });
+  $('#itx-filters').addEventListener('submit', (e) => { e.preventDefault(); applyItxFilters(); });
+  $('#itx-filters').elements.channel.addEventListener('change', applyItxFilters);
+  $('#itx-filters').elements.from.addEventListener('change', applyItxFilters);
+  $('#itx-filters').elements.to.addEventListener('change', applyItxFilters);
+  $('#itx-filters').elements.include_sensitive.addEventListener('change', applyItxFilters);
   $('#itx-detail-close').addEventListener('click', () => { $('#itx-detail').hidden = true; });
   $('#itx-reset-cursor').addEventListener('click', async () => {
     if (!confirm('Reset cursor transaksi Ionbit? Sync berikutnya akan mulai ulang dari halaman 1 (aman/upsert).')) return;
     try { await api('POST', '/api/ionbit-tx/reset-cursor', {}); toast('Cursor transaksi Ionbit direset'); await loadIonbitTx(); }
     catch (err) { fail(err); }
   });
+  $('#itx-stop-btn').addEventListener('click', async () => {
+    const stopBtn = $('#itx-stop-btn');
+    stopBtn.disabled = true;
+    stopBtn.textContent = 'Menghentikan…';
+    try {
+      await api('POST', '/api/ionbit-tx/stop', {});
+      toast('Permintaan stop dikirim — menunggu halaman saat ini selesai dan cursor disimpan…');
+    } catch (err) {
+      stopBtn.disabled = false;
+      stopBtn.textContent = 'Hentikan batch';
+      fail(err);
+    }
+  });
   $('#itx-sync-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = $('#itx-sync-btn');
+    const stopBtn = $('#itx-stop-btn');
     btn.disabled = true;
+    if (stopBtn) { stopBtn.hidden = false; stopBtn.disabled = false; stopBtn.textContent = 'Hentikan batch'; }
+    const f = formObj(e.target);
+    if (f.maxPages) f.maxPages = Number(f.maxPages);
+    renderItxProgress({ state: 'running', pagesDone: 0, pagesTarget: f.maxPages || 10, elapsedMs: 0 }, true);
+    startItxPolling();
     try {
-      const f = formObj(e.target);
-      if (f.maxPages) f.maxPages = Number(f.maxPages);
       const out = await api('POST', '/api/ionbit-tx/sync', f);
-      toast(out.hasMore
-        ? `Batch selesai: ${fmtNum(out.totalFetched)} baris (${out.pagesFetched} hal.). Lanjut hal. ${out.nextPage}/${out.lastPage}.`
-        : `Sync selesai: ${fmtNum(out.totalFetched)} baris (${out.pagesFetched} hal.). Total DB: ${fmtNum(out.totalInDb)}.`);
+      stopItxPolling();
+      if (out.cancelled) {
+        toast(`Batch dihentikan aman (${fmtDuration(out.elapsedMs)}): ${fmtNum(out.totalFetched)} baris (${out.pagesFetched} hal.). Cursor tersimpan di hal. ${out.nextPage ?? out.lastFetchedPage}.`);
+      } else {
+        toast(out.hasMore
+          ? `Batch selesai (${fmtDuration(out.elapsedMs)}): ${fmtNum(out.totalFetched)} baris (${out.pagesFetched} hal.). Lanjut hal. ${out.nextPage}/${out.lastPage}.`
+          : `Sync selesai (${fmtDuration(out.elapsedMs)}): ${fmtNum(out.totalFetched)} baris (${out.pagesFetched} hal.). Total DB: ${fmtNum(out.totalInDb)}.`);
+      }
       await loadIonbitTx();
-    } catch (err) { fail(err); }
-    finally { btn.disabled = false; }
+    } catch (err) {
+      stopItxPolling();
+      renderItxProgress({ state: 'error', percent: 0, elapsedMs: 0, error: err.message }, false);
+      fail(err);
+    } finally {
+      btn.disabled = false;
+      if (stopBtn) { stopBtn.hidden = true; stopBtn.disabled = false; stopBtn.textContent = 'Hentikan batch'; }
+    }
   });
   $('#tu-create').addEventListener('submit', async (e) => {
     e.preventDefault();

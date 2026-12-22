@@ -4,7 +4,7 @@
 const TIME = 'TEXT COLLATE "C"';
 const NOW = `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
-export const SCHEMA_VERSION = 11; // changes need a step in initDb()
+export const SCHEMA_VERSION = 12; // changes need a step in initDb()
 
 /* ------------------------------------------------------------------ accounts, API keys, logs */
 
@@ -294,6 +294,8 @@ export const MONCS_FOUNDATION = `
     email              TEXT,
     outlet_external_id TEXT,
     outlet_name        TEXT,
+    jabatan            TEXT,                    -- CS | Koordinator | Vice Head | Head Store
+    role               TEXT,                    -- cs | koordinator | vice_head | headstore
     karyawan_id        BIGINT,                  -- tautan opsional ke tabel karyawan
     crm_created_at     ${TIME},
     status_aktif       SMALLINT NOT NULL DEFAULT 1 CHECK (status_aktif IN (0,1)),
@@ -304,6 +306,8 @@ export const MONCS_FOUNDATION = `
   CREATE INDEX IF NOT EXISTS idx_cs_outlet_ext ON customer_services (outlet_external_id);
   CREATE INDEX IF NOT EXISTS idx_cs_nip ON customer_services (nip);
   CREATE INDEX IF NOT EXISTS idx_cs_status ON customer_services (status_aktif);
+  CREATE INDEX IF NOT EXISTS idx_cs_role ON customer_services (role);
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_cs_nip ON customer_services (nip) WHERE nip IS NOT NULL;
   CREATE TABLE IF NOT EXISTS branch_cutoffs (
     crm_outlet_id    TEXT PRIMARY KEY,
     moncs_started_at ${TIME} NOT NULL,
@@ -649,6 +653,13 @@ export const WEBSITE_OUTLETS = `
   );
   CREATE INDEX IF NOT EXISTS idx_wo_name_lower ON website_outlets (lower(nama_outlet));
   CREATE INDEX IF NOT EXISTS idx_wo_outlet_id ON website_outlets (outlet_id);
+`;
+
+export const CS_ROLE_MIGRATION = `
+  ALTER TABLE customer_services ADD COLUMN IF NOT EXISTS jabatan TEXT;
+  ALTER TABLE customer_services ADD COLUMN IF NOT EXISTS role TEXT;
+  CREATE INDEX IF NOT EXISTS idx_cs_role ON customer_services (role);
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_cs_nip ON customer_services (nip) WHERE nip IS NOT NULL;
 `;
 
 export const SCHEMA = [CONTROL, KARYAWAN, TRANSACTIONS, ROLLUPS, OUTLETS, MONCS_FOUNDATION, MONCS_PHASE2, MONCS_PHASE3, PRODUCTS, LMS, MONCS_IONBIT_VISITS, IONBIT_TX_META, WEBSITE_OUTLETS].join('\n');
