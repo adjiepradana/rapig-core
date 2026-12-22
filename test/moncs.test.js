@@ -204,12 +204,13 @@ test('customer_services importer (idempotent) and read-only API key access', asy
 
   const list = await call(csRepo, 'GET', '', undefined, 'outlet_id=12', apiKeyActor);
   assert.equal(list.total, 2);
-  assert.equal(list.data[0].external_id, '345');
-  assert.equal(list.data[0].email, 'siti.baru@rajaemas.id');
-  assert.deepEqual(list.data[0].outlet, { id: 12, name: 'Outlet - Pusat' });
+  const siti = list.data.find((r) => r.external_id === '345');
+  assert.ok(siti);
+  assert.equal(siti.email, 'siti.baru@rajaemas.id');
+  assert.deepEqual(siti.outlet, { id: 12, name: 'Outlet - Pusat' });
 
   await assert.rejects(() => call(csRepo, 'POST', '', { name: 'Hack' }, '', apiKeyActor), { status: 403 });
-  assert.equal(SCHEMA_VERSION, 11);
+  assert.equal(SCHEMA_VERSION, 12);
 });
 
 test('v3 database upgrades cleanly to v5 keeping existing outlets', async () => {
@@ -220,7 +221,7 @@ test('v3 database upgrades cleanly to v5 keeping existing outlets', async () => 
   await run('DROP TABLE moncs_google_reviews');
   await run('UPDATE skema SET versi = 3');
   await initDb();
-  assert.equal((await get('SELECT versi FROM skema')).versi, 11);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 12);
   const tables = await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('sync_state', 'customer_services', 'branch_cutoffs', 'moncs_customers', 'moncs_google_reviews')");
   assert.equal(tables.length, 5);
   assert.equal((await get('SELECT COUNT(*) AS n FROM outlets')).n, 2);

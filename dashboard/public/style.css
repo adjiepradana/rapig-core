@@ -176,3 +176,5 @@ label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--i
 
 .danger-zone { border-color: var(--critical-text); }
 .danger-zone h3 { color: var(--critical-text); }
+.stat-btn { text-align: left; cursor: pointer; font: inherit; color: inherit; background: var(--card, #fff); }
+.stat-btn.active { border-color: var(--accent, #a87b16); box-shadow: 0 0 0 1px var(--accent, #a87b16); }

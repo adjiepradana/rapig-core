@@ -132,8 +132,8 @@ test('v10 database upgrades cleanly to v11 adding website_outlets', async () => 
   await run('DROP TABLE website_outlets');
   await run('UPDATE skema SET versi = 10');
   await initDb();
-  assert.equal(SCHEMA_VERSION, 11);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 11);
+  assert.equal(SCHEMA_VERSION, 12);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 12);
   const tables = await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'website_outlets'");
   assert.equal(tables.length, 1);
 });

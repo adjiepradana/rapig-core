@@ -411,6 +411,28 @@ async function api(req, res, path, query, user) {
     }
   }
 
+  // Frontliner Customer Service sync control plane (API Staff -> karyawan + customer_services).
+  if (a === 'staff-cs') {
+    if (b === 'status' && M === 'GET') {
+      return sendJson(res, 200, await clusterFetch('GET', '/internal/staff-cs/status', { actor: user.sub }));
+    }
+    if (b === 'sync' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/staff-cs/sync', { actor: user.sub, timeoutMs: 60_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'STAFF_CS_SYNC', detail: { staffFetched: out.staffFetched, totalFrontliner: out.totalFrontliner } });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'sync-local' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/staff-cs/sync-local', { actor: user.sub, timeoutMs: 60_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'STAFF_CS_SYNC_LOCAL', detail: { totalFrontliner: out.totalFrontliner } });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'prune-ionbit' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/staff-cs/prune-ionbit', { actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'STAFF_CS_PRUNE_IONBIT', detail: out });
+      return sendJson(res, 200, out);
+    }
+  }
+
   // Monitoring CS sync control plane (Fase 1: connection test, sync_state, /branches).
   if (a === 'moncs') {
     if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/moncs/status', { actor: user.sub }));

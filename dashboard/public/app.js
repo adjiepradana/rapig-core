@@ -999,25 +999,56 @@ async function openOutletDetail(id) {
 /* ------------------------------------------------------------------ customer services */
 
 const csState = { filters: {}, offset: 0, limit: 25 };
+const CS_ROLE_PILL = {
+  cs: 'status-up',
+  koordinator: 'status-warn',
+  vice_head: 'status-warn',
+  headstore: 'status-down',
+  finance: 'status-up',
+  checker: 'status-warn',
+};
 async function loadCustomerServices() {
-  const [list, st] = await Promise.all([
+  const [list, st, syncSt] = await Promise.all([
     api('GET', `/api/data/customer_services?${qs({ ...csState.filters, limit: csState.limit, offset: csState.offset })}`),
     api('GET', '/api/data/customer_services/stats'),
+    api('GET', '/api/staff-cs/status'),
   ]);
+  const errTxt = syncSt.lastError ? ` · Error: ${syncSt.lastError}` : '';
+  $('#cs-sync-status').textContent = syncSt.configured
+    ? `STAFF_API_KEY aktif (${syncSt.baseUrl}) · Status: ${syncSt.lastStatus} · Terakhir sync: ${fmtTime(syncSt.lastFinishedAt)}${errTxt}`
+    : `STAFF_API_KEY belum diisi di .env server (${syncSt.baseUrl}) — gunakan "Sync dari Karyawan lokal" · Status: ${syncSt.lastStatus} · Terakhir sync: ${fmtTime(syncSt.lastFinishedAt)}${errTxt}`;
+  $('#cs-sync-api').disabled = !syncSt.configured || syncSt.running;
+  $('#cs-sync-local').disabled = syncSt.running;
+  const br = st.byRole ?? {};
+  const bra = st.byRoleAktif ?? {};
+  const pickRole = (role) => () => {
+    const form = $('#cs-filters');
+    form.elements.role.value = csState.filters.role === role ? '' : role;
+    csState.filters = formObj(form);
+    csState.offset = 0;
+    loadCustomerServices().catch(fail);
+  };
+  const roleCard = (role, label) => h('button', {
+    type: 'button',
+    class: `card stat stat-btn${csState.filters.role === role ? ' active' : ''}`,
+    onclick: pickRole(role),
+  }, h('strong', {}, fmtNum(br[role] ?? 0)), h('span', {}, `${label} (${fmtNum(bra[role] ?? 0)} aktif)`));
   $('#cs-kpis').replaceChildren(
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, 'Total CS')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.aktif)), h('span', {}, 'CS aktif')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.linkedOutlet)), h('span', {}, 'Ter-link outlet')),
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.withoutOutlet)), h('span', {}, `Tanpa outlet (${fmtNum(st.withoutEmail)} tanpa email)`)),
+    roleCard('cs', 'CS'),
+    roleCard('koordinator', 'Koordinator'),
+    roleCard('vice_head', 'Vice Head'),
+    roleCard('headstore', 'Head Store'),
+    roleCard('finance', 'Finance'),
+    roleCard('checker', 'Checker'),
   );
+  $('#cs-total-badge').textContent = `Total: ${fmtNum(st.total)} (${fmtNum(st.aktif)} aktif)`;
   renderTable($('#cs-table'), [
-    { label: 'ID Ionbit', key: 'external_id' },
-    { label: 'Nama', fmt: (r) => h('button', { class: 'link', onclick: () => openCustomerServiceDetail(r.id) }, r.name) },
-    { label: 'Email', key: 'email' },
     { label: 'NIP', key: 'nip' },
-    { label: 'Outlet', fmt: (r) => r.outlet?.name ? r.outlet.name : h('span', { class: 'pill status-warn' }, 'tanpa outlet') },
-    { label: 'ID Outlet', fmt: (r) => r.outlet?.id ?? '–' },
-    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-down'}` }, r.status_aktif ? 'aktif' : 'nonaktif') },
+    { label: 'Nama Karyawan', fmt: (r) => h('button', { class: 'link', onclick: () => openCustomerServiceDetail(r.id) }, r.name) },
+    { label: 'Cabang', fmt: (r) => (r.outlet?.name ? r.outlet.name : '–') },
+    { label: 'Jabatan', fmt: (r) => (r.jabatan ? h('span', { class: `pill ${CS_ROLE_PILL[r.role] ?? ''}` }, r.jabatan) : '–') },
+    { label: 'Role', key: 'role' },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-down'}` }, r.status_aktif ? 'Aktif' : 'Nonaktif') },
   ], list.data);
   renderPager($('#cs-pager'), list, (o) => { csState.offset = o; loadCustomerServices().catch(fail); });
 }
@@ -1027,8 +1058,9 @@ async function openCustomerServiceDetail(id) {
     const { data: c } = await api('GET', `/api/data/customer_services/${id}`);
     $('#cs-detail-title').textContent = c.name;
     $('#cs-detail-body').replaceChildren(
-      h('p', { class: 'muted' }, `ID Ionbit: ${c.external_id ?? '–'} · MonCS Staff ID: ${c.moncs_staff_id ?? '–'} · NIP: ${c.nip ?? '–'} · Email: ${c.email ?? '–'}`),
-      h('p', { class: 'muted' }, `Outlet: ${c.outlet?.name ?? 'tanpa outlet'} (ID: ${c.outlet?.id ?? '–'}) · Karyawan ID: ${c.karyawan_id ?? '–'} · Dibuat di CRM: ${fmtTime(c.crm_created_at)}`),
+      h('p', { class: 'muted' }, `NIP: ${c.nip ?? '–'} · Jabatan: ${c.jabatan ?? '–'} · Role: ${c.role ?? '–'} · Status: ${c.status_aktif ? 'Aktif' : 'Nonaktif'}`),
+      h('p', { class: 'muted' }, `Cabang: ${c.outlet?.name ?? '–'} (ID Outlet: ${c.outlet?.id ?? '–'}) · Email: ${c.email ?? '–'}`),
+      h('p', { class: 'muted' }, `ID Ionbit: ${c.external_id ?? '–'} · MonCS Staff ID: ${c.moncs_staff_id ?? '–'} · Karyawan ID: ${c.karyawan_id ?? '–'}`),
       h('div', { class: 'actions' },
         h('button', {
           class: 'btn small',
@@ -1525,7 +1557,43 @@ function bindForms() {
       await loadOutlets();
     } catch (err) { fail(err); }
   });
-  $('#cs-filters').addEventListener('submit', (e) => { e.preventDefault(); csState.filters = formObj(e.target); csState.offset = 0; loadCustomerServices().catch(fail); });
+  const applyCsFilters = () => { csState.filters = formObj($('#cs-filters')); csState.offset = 0; loadCustomerServices().catch(fail); };
+  $('#cs-filters').addEventListener('submit', (e) => { e.preventDefault(); applyCsFilters(); });
+  $('#cs-filters').elements.role.addEventListener('change', applyCsFilters);
+  $('#cs-filters').elements.status_aktif.addEventListener('change', applyCsFilters);
+  $('#cs-sync-api').addEventListener('click', async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    try {
+      const out = await api('POST', '/api/staff-cs/sync', {});
+      const offTxt = out.deactivated ? `, ${fmtNum(out.deactivated)} dinonaktifkan` : '';
+      toast(`Sync API Staff selesai: ${fmtNum(out.totalFrontliner)} baris (CS ${out.byRole.cs}, Koord ${out.byRole.koordinator}, Vice ${out.byRole.vice_head}, Head ${out.byRole.headstore}, Finance ${out.byRole.finance}, Checker ${out.byRole.checker}${offTxt})`);
+      await loadCustomerServices();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
+  $('#cs-sync-local').addEventListener('click', async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    try {
+      const out = await api('POST', '/api/staff-cs/sync-local', {});
+      const offTxt = out.deactivated ? `, ${fmtNum(out.deactivated)} dinonaktifkan` : '';
+      toast(`Sync dari Karyawan lokal selesai: ${fmtNum(out.totalFrontliner)} baris (CS ${out.byRole.cs}, Koord ${out.byRole.koordinator}, Vice ${out.byRole.vice_head}, Head ${out.byRole.headstore}, Finance ${out.byRole.finance}, Checker ${out.byRole.checker}${offTxt})`);
+      await loadCustomerServices();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
+  $('#cs-prune-ionbit').addEventListener('click', async (e) => {
+    if (!confirm('Hapus seluruh data CS lama dari Ionbit (yang tanpa NIP dan tanpa tautan Monitoring CS)?')) return;
+    const btn = e.target;
+    btn.disabled = true;
+    try {
+      const out = await api('POST', '/api/staff-cs/prune-ionbit', {});
+      toast(`${fmtNum(out.deleted)} CS Ionbit lama dihapus · tersisa ${fmtNum(out.remaining)}`);
+      await loadCustomerServices();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
   $('#cs-import').addEventListener('click', () => {
     $('#api-form').elements.target.value = 'customer_services';
     showTab('import');

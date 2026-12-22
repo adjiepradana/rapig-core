@@ -12,6 +12,8 @@ const SPEC = {
   email: { type: 'string', max: 160 },
   outlet_external_id: { type: 'string', max: 64 },
   outlet_name: { type: 'string', max: 160 },
+  jabatan: { type: 'string', max: 80 },
+  role: { type: 'string', max: 40 },
   karyawan_id: { type: 'int', min: 1 },
   crm_created_at: { type: 'string', max: 64 },
   status_aktif: { type: 'bool' },
@@ -25,12 +27,14 @@ const INSERT_TYPES = {
   email: 'text',
   outlet_external_id: 'text',
   outlet_name: 'text',
+  jabatan: 'text',
+  role: 'text',
   karyawan_id: 'bigint',
   crm_created_at: 'text',
   status_aktif: 'smallint',
 };
 
-const UPDATABLE_COLS = ['external_id', 'moncs_staff_id', 'nip', 'name', 'email', 'outlet_external_id', 'outlet_name', 'karyawan_id', 'crm_created_at', 'status_aktif'];
+const UPDATABLE_COLS = ['external_id', 'moncs_staff_id', 'nip', 'name', 'email', 'outlet_external_id', 'outlet_name', 'jabatan', 'role', 'karyawan_id', 'crm_created_at', 'status_aktif'];
 
 function asStr(v) {
   if (v === undefined || v === null || v === '') return undefined;
@@ -61,6 +65,8 @@ export function buildCustomerService(body, { partial = false } = {}) {
       email: v.email ?? null,
       outlet_external_id: v.outlet_external_id ?? null,
       outlet_name: v.outlet_name ?? null,
+      jabatan: v.jabatan ?? null,
+      role: v.role ?? null,
       karyawan_id: v.karyawan_id ?? null,
       crm_created_at: v.crm_created_at ?? null,
       status_aktif: v.status_aktif ?? 1,
@@ -83,6 +89,8 @@ export function present(row) {
       : null,
     outlet_external_id: row.outlet_external_id ?? null,
     outlet_name: row.outlet_name ?? null,
+    jabatan: row.jabatan ?? null,
+    role: row.role ?? null,
     karyawan_id: row.karyawan_id ?? null,
     crm_created_at: row.crm_created_at ?? null,
     status_aktif: row.status_aktif,
@@ -105,13 +113,15 @@ export async function updateCustomerServiceRows(rows) {
        email = COALESCE(d.email, cs.email),
        outlet_external_id = COALESCE(d.outlet_external_id, cs.outlet_external_id),
        outlet_name = COALESCE(d.outlet_name, cs.outlet_name),
+       jabatan = COALESCE(d.jabatan, cs.jabatan),
+       role = COALESCE(d.role, cs.role),
        karyawan_id = COALESCE(d.karyawan_id, cs.karyawan_id),
        crm_created_at = COALESCE(d.crm_created_at, cs.crm_created_at),
        status_aktif = d.status_aktif,
        updated_at = ?
      FROM unnest(
-       ?::bigint[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::bigint[], ?::text[], ?::smallint[]
-     ) AS d (id, external_id, moncs_staff_id, nip, name, email, outlet_external_id, outlet_name, karyawan_id, crm_created_at, status_aktif)
+       ?::bigint[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::bigint[], ?::text[], ?::smallint[]
+     ) AS d (id, external_id, moncs_staff_id, nip, name, email, outlet_external_id, outlet_name, jabatan, role, karyawan_id, crm_created_at, status_aktif)
      WHERE cs.id = d.id`,
     [
       now,
@@ -123,6 +133,8 @@ export async function updateCustomerServiceRows(rows) {
       rows.map((r) => r.email ?? null),
       rows.map((r) => r.outlet_external_id ?? null),
       rows.map((r) => r.outlet_name ?? null),
+      rows.map((r) => r.jabatan ?? null),
+      rows.map((r) => r.role ?? null),
       rows.map((r) => r.karyawan_id ?? null),
       rows.map((r) => r.crm_created_at ?? null),
       rows.map((r) => r.status_aktif ?? 1),
@@ -173,13 +185,28 @@ async function list(query, actor) {
   }
   const q = (query.get('q') ?? query.get('search') ?? '').trim();
   if (q) {
-    clauses.push("(name ILIKE :q ESCAPE '\\' OR email ILIKE :q ESCAPE '\\' OR nip ILIKE :q ESCAPE '\\')");
+    clauses.push("(name ILIKE :q ESCAPE '\\' OR email ILIKE :q ESCAPE '\\' OR nip ILIKE :q ESCAPE '\\' OR outlet_name ILIKE :q ESCAPE '\\')");
     params.q = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
   }
   const email = (query.get('email') ?? '').trim();
   if (email) {
     clauses.push('lower(email) = lower(:email)');
     params.email = email;
+  }
+  const role = (query.get('role') ?? '').trim().toLowerCase();
+  if (role) {
+    clauses.push('lower(role) = :role');
+    params.role = role;
+  }
+  const jabatan = (query.get('jabatan') ?? '').trim();
+  if (jabatan) {
+    clauses.push('lower(jabatan) = lower(:jabatan)');
+    params.jabatan = jabatan;
+  }
+  const cabang = (query.get('cabang') ?? query.get('outlet_name') ?? '').trim();
+  if (cabang) {
+    clauses.push("outlet_name ILIKE :cabang ESCAPE '\\'");
+    params.cabang = `%${cabang.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
   }
   const outletId = (query.get('outlet_id') ?? query.get('outlet_external_id') ?? '').trim();
   if (outletId) {
@@ -196,7 +223,7 @@ async function list(query, actor) {
   const { limit, offset } = parseListPaging(query);
   const { n: total } = await get(`SELECT COUNT(*) AS n FROM customer_services ${where}`, params);
   const rows = await all(
-    `SELECT * FROM customer_services ${where} ORDER BY id ASC LIMIT :limit OFFSET :offset`,
+    `SELECT * FROM customer_services ${where} ORDER BY lower(name) ASC, id ASC LIMIT :limit OFFSET :offset`,
     { ...params, limit, offset },
   );
   return { data: rows.map(present), total, limit, offset };
@@ -211,7 +238,7 @@ async function findOwn(id, actor) {
 }
 
 async function stats() {
-  return get(
+  const totals = await get(
     `SELECT COUNT(*) AS total,
             COUNT(*) FILTER (WHERE status_aktif = 1) AS aktif,
             COUNT(*) FILTER (WHERE outlet_external_id IS NOT NULL OR (outlet_name IS NOT NULL AND outlet_name <> '')) AS "linkedOutlet",
@@ -220,6 +247,24 @@ async function stats() {
             COUNT(*) FILTER (WHERE moncs_staff_id IS NOT NULL) AS "linkedMoncs"
      FROM customer_services`,
   );
+  const roleRows = await all(
+    `SELECT COALESCE(lower(role), 'lainnya') AS key,
+            COUNT(*) AS total,
+            COUNT(*) FILTER (WHERE status_aktif = 1) AS aktif
+     FROM customer_services GROUP BY 1`,
+  );
+  const byRole = { cs: 0, koordinator: 0, vice_head: 0, headstore: 0, finance: 0, checker: 0, lainnya: 0 };
+  const byRoleAktif = { cs: 0, koordinator: 0, vice_head: 0, headstore: 0, finance: 0, checker: 0, lainnya: 0 };
+  for (const r of roleRows) {
+    if (r.key in byRole) {
+      byRole[r.key] = r.total;
+      byRoleAktif[r.key] = r.aktif;
+    } else {
+      byRole.lainnya += r.total;
+      byRoleAktif.lainnya += r.aktif;
+    }
+  }
+  return { ...totals, byRole, byRoleAktif };
 }
 
 async function create(body, actor) {
@@ -228,9 +273,9 @@ async function create(body, actor) {
   let row;
   try {
     row = await get(
-      `INSERT INTO customer_services (external_id, moncs_staff_id, nip, name, email, outlet_external_id, outlet_name, karyawan_id, crm_created_at, status_aktif)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-      [v.external_id, v.moncs_staff_id, v.nip, v.name, v.email, v.outlet_external_id, v.outlet_name, v.karyawan_id, v.crm_created_at, v.status_aktif],
+      `INSERT INTO customer_services (external_id, moncs_staff_id, nip, name, email, outlet_external_id, outlet_name, jabatan, role, karyawan_id, crm_created_at, status_aktif)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+      [v.external_id, v.moncs_staff_id, v.nip, v.name, v.email, v.outlet_external_id, v.outlet_name, v.jabatan, v.role, v.karyawan_id, v.crm_created_at, v.status_aktif],
     );
   } catch (err) {
     if (isUniqueViolation(err)) throw new HttpError(409, 'DUPLICATE_CS', 'customer service external_id or moncs_staff_id already exists');

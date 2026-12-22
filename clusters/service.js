@@ -19,6 +19,7 @@ import { getSyncStatus, testMoncsConnection, runMoncsSync, resetSyncCursor, list
 import { getLmsStatus, runLmsSync } from './sync/ionbitLmsSync.js';
 import { getIonbitTxStatus, syncIonbitTransactions, resetIonbitTxCursor, startIonbitTxScheduler } from './sync/ionbitTxSync.js';
 import { previewWebsiteOutlets, syncWebsiteOutlets } from './sync/websiteOutletsSync.js';
+import { getStaffCsStatus, syncCsFromStaffApi, syncCsFromKaryawan, pruneIonbitCs } from './sync/staffCsSync.js';
 import { runImport } from './import/importer.js';
 import { exportData } from './import/exporter.js';
 import { clearData } from './clear.js';
@@ -192,6 +193,18 @@ const server = http.createServer(async (req, res) => {
       }
       if (rest.join('/') === 'website-outlets/sync' && req.method === 'POST') {
         return send(res, 200, await syncWebsiteOutlets(), startedAt);
+      }
+      if (rest.join('/') === 'staff-cs/status' && req.method === 'GET') {
+        return send(res, 200, await getStaffCsStatus(), startedAt);
+      }
+      if (rest.join('/') === 'staff-cs/sync' && req.method === 'POST') {
+        return send(res, 200, await syncCsFromStaffApi({ actor: actorFrom(req) }), startedAt);
+      }
+      if (rest.join('/') === 'staff-cs/sync-local' && req.method === 'POST') {
+        return send(res, 200, await syncCsFromKaryawan(), startedAt);
+      }
+      if (rest.join('/') === 'staff-cs/prune-ionbit' && req.method === 'POST') {
+        return send(res, 200, await pruneIonbitCs(), startedAt);
       }
       if (rest[0] === 'moncs' && rest[1] === 'cutoffs' && rest[2] && req.method === 'DELETE') {
         const ok = await deleteCutoff(rest[2]);

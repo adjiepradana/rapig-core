@@ -368,23 +368,43 @@
 
       <!-- Customer Service -->
       <section data-panel="cs" hidden>
-        <header class="page-head"><h1>Customer Service</h1><span class="muted">master CS dari CRM IONBIT (read-only untuk API key, buka 24 jam)</span></header>
-        <div id="cs-kpis" class="grid-4"></div>
+        <header class="page-head"><h1>Customer Service</h1><span class="muted">CS, Koordinator, Vice Head, Head Store, Finance, dan Checker dari API Staff (read-only untuk API key, buka 24 jam)</span></header>
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h3>Sinkronisasi Staff Operasional (<code>api-staff.rajaemas.cloud</code>)</h3>
+              <p class="muted" id="cs-sync-status">memuat…</p>
+            </div>
+            <div class="actions">
+              <button class="btn" type="button" id="cs-prune-ionbit">Hapus CS Ionbit lama</button>
+              <button class="btn" type="button" id="cs-sync-local">Sync dari Karyawan lokal</button>
+              <button class="btn primary" type="button" id="cs-sync-api">Sync dari API Staff</button>
+            </div>
+          </div>
+          <p class="muted">Mengelompokkan karyawan asli ber-NIP ke 6 cluster: <strong>CS</strong> (<code>cs</code>), <strong>Koordinator</strong> (<code>koordinator</code>), <strong>Vice Head</strong> (<code>vice_head</code>), <strong>Head Store</strong> (<code>headstore</code>), <strong>Finance</strong> (<code>finance</code>), dan <strong>Checker</strong> (<code>checker</code>). Akun generik tanpa NIP tidak dimasukkan.</p>
+        </div>
+        <div id="cs-kpis" class="grid-3"></div>
         <form class="card filters" id="cs-filters">
-          <input name="q" placeholder="Cari nama / email / NIP">
-          <input name="email" placeholder="Email exact">
-          <input name="outlet_id" placeholder="ID outlet Ionbit">
-          <select name="has_outlet" aria-label="Relasi outlet">
-            <option value="">Semua relasi outlet</option>
-            <option value="1">Ter-link outlet</option>
-            <option value="0">Tanpa outlet</option>
+          <input name="q" placeholder="Cari NIP / nama / cabang / email">
+          <input name="cabang" placeholder="Filter cabang">
+          <select name="role" aria-label="Cluster Role">
+            <option value="">Semua cluster</option>
+            <option value="cs">CS</option>
+            <option value="koordinator">Koordinator</option>
+            <option value="vice_head">Vice Head</option>
+            <option value="headstore">Head Store</option>
+            <option value="finance">Finance</option>
+            <option value="checker">Checker</option>
           </select>
           <select name="status_aktif" aria-label="Status"><option value="">Semua status</option><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
           <button class="btn primary">Terapkan</button>
-          <button class="btn" type="button" id="cs-import">Tarik dari API</button>
+          <button class="btn" type="button" id="cs-import">Import manual API</button>
         </form>
         <div class="card">
-          <h3>Daftar customer service</h3>
+          <div class="row-between">
+            <h3>Daftar Customer Service &amp; Staff Operasional</h3>
+            <span class="muted" id="cs-total-badge">–</span>
+          </div>
           <div class="table-wrap"><table id="cs-table"></table></div>
           <div class="pager" id="cs-pager"></div>
         </div>
