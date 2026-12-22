@@ -12,8 +12,8 @@ import {
 } from './moncsPii.js';
 
 const SOURCE = 'monitoring_cs';
-const RESOURCES = ['branches', 'customers', 'visits', 'google_reviews', 'queue_calls'];
-const IMPLEMENTED = new Set(['branches', 'customers', 'visits', 'google_reviews', 'queue_calls']);
+const RESOURCES = ['branches', 'customers', 'visits', 'google_reviews', 'queue_calls', 'ionbit_visits'];
+const IMPLEMENTED = new Set(['branches', 'customers', 'visits', 'google_reviews', 'queue_calls', 'ionbit_visits']);
 const inFlight = new Set();
 
 const jsonOrNull = (v) => (v !== undefined && v !== null ? JSON.stringify(v) : null);
@@ -28,6 +28,7 @@ export async function getSyncStatus() {
       resource,
       implemented: IMPLEMENTED.has(resource),
       next_updated_since: r?.next_updated_since ?? null,
+      last_cursor: r?.last_cursor ?? null,
       last_started_at: r?.last_started_at ?? null,
       last_finished_at: r?.last_finished_at ?? null,
       last_status: r?.last_status ?? 'never',
@@ -80,19 +81,32 @@ async function markStart(resource) {
   );
 }
 
-async function markDone(resource, { count, nextUpdatedSince = null, totalOverride = null }) {
+async function getSavedCursor(resource) {
+  const row = await get('SELECT next_updated_since, last_cursor FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, resource]);
+  return { updatedSince: row?.next_updated_since ?? null, cursor: row?.last_cursor ?? null };
+}
+
+async function saveCursorProgress(resource, cursor) {
+  await run(
+    'UPDATE sync_state SET last_cursor = ?, updated_at = ? WHERE source = ? AND resource = ?',
+    [cursor ?? null, nowIso(), SOURCE, resource],
+  );
+}
+
+async function markDone(resource, { count, nextUpdatedSince = null, nextCursor = null, totalOverride = null, status = 'ok' }) {
   const now = nowIso();
   await run(
     `UPDATE sync_state SET
        last_finished_at = ?,
-       last_status = 'ok',
+       last_status = ?,
        last_error = NULL,
        last_count = ?,
        total_synced = COALESCE(?, total_synced + ?),
        next_updated_since = COALESCE(?, next_updated_since),
+       last_cursor = ?,
        updated_at = ?
      WHERE source = ? AND resource = ?`,
-    [now, count, totalOverride, count, nextUpdatedSince, now, SOURCE, resource],
+    [now, status, count, totalOverride, count, nextUpdatedSince, nextCursor, now, SOURCE, resource],
   );
 }
 
@@ -786,12 +800,162 @@ export async function deleteCutoff(crmOutletId) {
   return (await run('DELETE FROM branch_cutoffs WHERE crm_outlet_id = ?', [String(crmOutletId ?? '').trim()])) > 0;
 }
 
+export async function syncIonbitVisits(opts = {}) {
+  const resource = 'ionbit_visits';
+  if (inFlight.has(resource)) {
+    throw Object.assign(new Error('sinkronisasi ionbit_visits sedang berjalan'), { status: 409 });
+  }
+  inFlight.add(resource);
+  await markStart(resource);
+  try {
+    const { updatedSince, cursor: startCursor } = await getSavedCursor(resource);
+    const maxPages = Math.min(Math.max(parseInt(opts.maxPages ?? process.env.MONITORING_CS_IONBIT_VISITS_MAX_PAGES ?? '200', 10) || 200, 1), 5000);
+    let inserted = 0;
+    let updated = 0;
+    let lastSyncMeta = null;
+    const now = nowIso();
+
+    const result = await fetchCursorPages('ionbit-visits', {
+      updatedSince,
+      startCursor,
+      limit: 200,
+      maxPages,
+      opts,
+      onPage: async (rows, body) => {
+        if (body?.sync) lastSyncMeta = body.sync;
+        if (!rows.length) return;
+        await transaction(async () => {
+          for (const v of rows) {
+            if (!v?.id) continue;
+            const id = String(v.id);
+            const rawPhone = v.customer?.phone ?? v.customer?.phone_e164 ?? null;
+            const phoneE164 = normalizePhoneE164(v.customer?.phone_e164 ?? rawPhone);
+            const phoneEnc = encPhone(rawPhone);
+            const phoneE164Enc = encPhone(phoneE164);
+            const phoneIdx = phoneE164 ? phoneE164Index(phoneE164) : null;
+            const phoneMask = maskPhone(rawPhone);
+            const nik = normalizeNik(v.customer?.nik);
+            const nIdx = nik ? nikIndex(nik) : null;
+            const nMask = nik ? maskNik(nik) : null;
+            const ionbitCustId = Number.isSafeInteger(v.customer?.ionbit_customer_id) ? v.customer.ionbit_customer_id : null;
+            const ionbitOutletId = Number.isSafeInteger(v.outlet?.ionbit_outlet_id) ? v.outlet.ionbit_outlet_id : null;
+            const branchId = v.branch?.id ? String(v.branch.id) : null;
+            const crmOutletId = v.branch?.crm_outlet_id !== null && v.branch?.crm_outlet_id !== undefined
+              ? String(v.branch.crm_outlet_id)
+              : (ionbitOutletId !== null ? String(ionbitOutletId) : null);
+            const exists = await get('SELECT id FROM moncs_ionbit_visits WHERE id = ?', [id]);
+
+            await run(
+              `INSERT INTO moncs_ionbit_visits (
+                 id, visit_date, date_suspect, recorded_at,
+                 ionbit_customer_id, customer_name, customer_phone_enc, customer_phone_e164_enc, customer_phone_e164_idx, customer_phone_mask,
+                 customer_nik_idx, customer_nik_mask,
+                 ionbit_outlet_id, outlet_name, branch_id, crm_outlet_id, branch_json, staff_json,
+                 transaction_count, total, grand_total, transactions_json, deleted, moncs_updated_at, synced_at
+               ) VALUES (
+                 ?, ?, ?, ?,
+                 ?, ?, ?, ?, ?, ?,
+                 ?, ?,
+                 ?, ?, ?, ?, ?::jsonb, ?::jsonb,
+                 ?, ?, ?, ?::jsonb, ?, ?, ?
+               )
+               ON CONFLICT (id) DO UPDATE SET
+                 visit_date = COALESCE(excluded.visit_date, moncs_ionbit_visits.visit_date),
+                 date_suspect = excluded.date_suspect,
+                 recorded_at = COALESCE(excluded.recorded_at, moncs_ionbit_visits.recorded_at),
+                 ionbit_customer_id = COALESCE(excluded.ionbit_customer_id, moncs_ionbit_visits.ionbit_customer_id),
+                 customer_name = COALESCE(excluded.customer_name, moncs_ionbit_visits.customer_name),
+                 customer_phone_enc = COALESCE(excluded.customer_phone_enc, moncs_ionbit_visits.customer_phone_enc),
+                 customer_phone_e164_enc = COALESCE(excluded.customer_phone_e164_enc, moncs_ionbit_visits.customer_phone_e164_enc),
+                 customer_phone_e164_idx = COALESCE(excluded.customer_phone_e164_idx, moncs_ionbit_visits.customer_phone_e164_idx),
+                 customer_phone_mask = COALESCE(excluded.customer_phone_mask, moncs_ionbit_visits.customer_phone_mask),
+                 customer_nik_idx = COALESCE(excluded.customer_nik_idx, moncs_ionbit_visits.customer_nik_idx),
+                 customer_nik_mask = COALESCE(excluded.customer_nik_mask, moncs_ionbit_visits.customer_nik_mask),
+                 ionbit_outlet_id = COALESCE(excluded.ionbit_outlet_id, moncs_ionbit_visits.ionbit_outlet_id),
+                 outlet_name = COALESCE(excluded.outlet_name, moncs_ionbit_visits.outlet_name),
+                 branch_id = COALESCE(excluded.branch_id, moncs_ionbit_visits.branch_id),
+                 crm_outlet_id = COALESCE(excluded.crm_outlet_id, moncs_ionbit_visits.crm_outlet_id),
+                 branch_json = COALESCE(excluded.branch_json, moncs_ionbit_visits.branch_json),
+                 staff_json = COALESCE(excluded.staff_json, moncs_ionbit_visits.staff_json),
+                 transaction_count = excluded.transaction_count,
+                 total = excluded.total,
+                 grand_total = excluded.grand_total,
+                 transactions_json = COALESCE(excluded.transactions_json, moncs_ionbit_visits.transactions_json),
+                 deleted = excluded.deleted,
+                 moncs_updated_at = COALESCE(excluded.moncs_updated_at, moncs_ionbit_visits.moncs_updated_at),
+                 synced_at = excluded.synced_at`,
+              [
+                id,
+                v.date ?? null,
+                v.date_suspect ? 1 : 0,
+                v.recorded_at ?? null,
+                ionbitCustId,
+                v.customer?.name ?? null,
+                phoneEnc,
+                phoneE164Enc,
+                phoneIdx,
+                phoneMask,
+                nIdx,
+                nMask,
+                ionbitOutletId,
+                v.outlet?.name ?? null,
+                branchId,
+                crmOutletId,
+                jsonOrNull(v.branch),
+                jsonOrNull(v.staff),
+                Number.isSafeInteger(v.transaction_count) ? v.transaction_count : (Array.isArray(v.transactions) ? v.transactions.length : 0),
+                Number.isSafeInteger(v.total) ? v.total : 0,
+                Number.isSafeInteger(v.grand_total) ? v.grand_total : 0,
+                jsonOrNull(v.transactions),
+                v.deleted ? 1 : 0,
+                v.updated_at ?? null,
+                now,
+              ],
+            );
+            if (exists) updated++;
+            else inserted++;
+          }
+        });
+        if (body?.has_more && body?.next_cursor) {
+          await saveCursorProgress(resource, body.next_cursor);
+        }
+      },
+    });
+
+    const { n: total } = await get('SELECT COUNT(*) AS n FROM moncs_ionbit_visits');
+    await markDone(resource, {
+      count: result.totalRows,
+      nextUpdatedSince: result.hasMore ? null : result.nextUpdatedSince,
+      nextCursor: result.hasMore ? result.nextCursor : null,
+      totalOverride: total,
+      status: result.hasMore ? 'partial' : 'ok',
+    });
+    return {
+      resource,
+      pages: result.pages,
+      totalFetched: result.totalRows,
+      inserted,
+      updated,
+      hasMore: Boolean(result.hasMore),
+      nextUpdatedSince: result.nextUpdatedSince,
+      syncMeta: lastSyncMeta,
+      syncedAt: now,
+    };
+  } catch (err) {
+    await markError(resource, err);
+    throw err;
+  } finally {
+    inFlight.delete(resource);
+  }
+}
+
 export async function runMoncsSync(resource, opts) {
   if (resource === 'branches') return syncBranches(opts);
   if (resource === 'customers') return syncCustomers(opts);
   if (resource === 'visits') return syncVisits(opts);
   if (resource === 'google_reviews') return syncGoogleReviews(opts);
   if (resource === 'queue_calls') return syncQueueCalls(opts);
+  if (resource === 'ionbit_visits') return syncIonbitVisits(opts);
   throw Object.assign(new Error(`sinkronisasi "${resource}" tidak dikenal`), { status: 400 });
 }
 
@@ -819,7 +983,9 @@ export function startMoncsScheduler() {
   };
 
   const tBranches = setInterval(() => runSeq(['branches']), branchesMs);
-  const tIncr = setInterval(() => runSeq(['customers', 'visits', 'google_reviews', 'queue_calls']), intervalMs);
+  const incr = ['customers', 'visits', 'google_reviews', 'queue_calls'];
+  if (process.env.MONITORING_CS_SYNC_IONBIT_VISITS === '1') incr.push('ionbit_visits');
+  const tIncr = setInterval(() => runSeq(incr), intervalMs);
   tBranches.unref();
   tIncr.unref();
   console.log(`[moncs] auto-sync scheduler active (incremental=${intervalMs}ms, branches=${branchesMs}ms)`);

@@ -383,6 +383,34 @@ async function api(req, res, path, query, user) {
     }
   }
 
+  // Ionbit transaction metadata sync control plane (low-load, resumable, include_type_6=1).
+  if (a === 'ionbit-tx') {
+    if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/ionbit-tx/status', { actor: user.sub }));
+    if (b === 'sync' && M === 'POST') {
+      const body = await readJson(req, 8192);
+      const out = await clusterFetch('POST', '/internal/ionbit-tx/sync', { body, actor: user.sub, timeoutMs: 300_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_TX_SYNC', detail: { range_date: body.range_date ?? 'this_month', pagesFetched: out.pagesFetched, hasMore: out.hasMore } });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'reset-cursor' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/ionbit-tx/reset-cursor', { actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_TX_RESET_CURSOR', detail: out });
+      return sendJson(res, 200, out);
+    }
+  }
+
+  // Official website outlet crawler control plane (rajaemasindonesia.co.id/#lokasi -> 143 stores).
+  if (a === 'website-outlets') {
+    if (b === 'preview' && M === 'GET') {
+      return sendJson(res, 200, await clusterFetch('GET', '/internal/website-outlets/preview', { actor: user.sub, timeoutMs: 45_000 }));
+    }
+    if (b === 'sync' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/website-outlets/sync', { actor: user.sub, timeoutMs: 45_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'WEBSITE_OUTLETS_SYNC', detail: { totalParsed: out.totalParsed, matchedCount: out.matchedCount } });
+      return sendJson(res, 200, out);
+    }
+  }
+
   // Monitoring CS sync control plane (Fase 1: connection test, sync_state, /branches).
   if (a === 'moncs') {
     if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/moncs/status', { actor: user.sub }));

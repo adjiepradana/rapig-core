@@ -339,10 +339,10 @@ test('divisi and jabatan keep the known spelling; unknown ones become new types'
     { nip: 'T1', nama: 'A', divisi: 'IT' },
   ]);
   assert.deepEqual(r.errors, []);
-  assert.deepEqual([r.clusters.karyawan.inserted, r.clusters.karyawan.skipped], [3, 1]);
+  assert.deepEqual([r.clusters.karyawan.inserted, r.clusters.karyawan.updated], [3, 1]);
   assert.deepEqual(r.newTypes, { divisi: [], jabatan: ['Satpam'] });
   const types = async (nip) => Object.values(await get('SELECT divisi, jabatan FROM karyawan WHERE nip = ?', [nip]));
-  assert.deepEqual(await Promise.all(['T3', 'T5', 'T6'].map(types)), [['Pengadaan', 'Penaksir Emas'], [null, 'Satpam'], [null, 'Satpam']]);
+  assert.deepEqual(await Promise.all(['T3', 'T5', 'T6', 'T1'].map(types)), [['Pengadaan', 'Penaksir Emas'], [null, 'Satpam'], [null, 'Satpam'], ['IT', 'Penaksir Emas']]);
 });
 
 test('an export can be imported again', async () => {

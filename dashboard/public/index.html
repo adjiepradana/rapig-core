@@ -159,6 +159,62 @@
         </div>
         <div class="card"><h3>Riwayat transaksi</h3><div class="table-wrap"><table id="tx-table"></table></div><div class="pager" id="tx-pager"></div></div>
         <div class="card">
+          <div class="row-between">
+            <div>
+              <h3>Transaksi Ionbit (<code>include_type_6=1</code>)</h3>
+              <p class="muted" id="itx-config-info">memuat…</p>
+            </div>
+            <div class="actions">
+              <button class="btn small" type="button" id="itx-reset-cursor">Reset cursor</button>
+            </div>
+          </div>
+          <form class="filters" id="itx-sync-form">
+            <select name="range_date" aria-label="Rentang tanggal">
+              <option value="this_month">Bulan ini</option>
+              <option value="today">Hari ini</option>
+              <option value="yesterday">Kemarin</option>
+              <option value="last_7">7 hari terakhir</option>
+              <option value="last_30">30 hari terakhir</option>
+              <option value="last_month">Bulan lalu</option>
+              <option value="all_time">Semua waktu</option>
+              <option value="custom">Rentang kustom</option>
+            </select>
+            <input name="start_date" type="date" aria-label="Tanggal mulai" title="Isi jika rentang kustom">
+            <input name="end_date" type="date" aria-label="Tanggal akhir" title="Isi jika rentang kustom">
+            <input name="outlet_ids" placeholder="Filter outlet_ids (mis. 42,44,45)">
+            <input name="maxPages" type="number" min="1" max="100" value="10" title="Maks halaman per batch (100 baris/hal)" aria-label="Maks halaman per batch">
+            <button class="btn primary" id="itx-sync-btn">Sync batch</button>
+          </form>
+          <p class="muted">Batch kecil &amp; <em>resumable</em> (default 10 halaman / 1.000 baris per klik, jeda 300 ms antar halaman) agar ringan di server. Tidak mengubah ledger <code>gold_transactions</code>.</p>
+          <div id="itx-kpis" class="grid-4"></div>
+          <form class="filters" id="itx-filters">
+            <input name="q" placeholder="Cari kode / nasabah / produk">
+            <select name="channel" aria-label="Channel">
+              <option value="">Semua channel</option>
+              <option value="online">Online (App + Marketplace)</option>
+              <option value="app">App REI</option>
+              <option value="marketplace">Marketplace (TikTok + Shopee)</option>
+              <option value="tiktok_shop">TikTok Shop</option>
+              <option value="shopee">Shopee</option>
+              <option value="offline">Toko fisik (offline)</option>
+            </select>
+            <input name="outlet_id" placeholder="ID outlet Ionbit">
+            <input name="from" type="date" title="Dari tanggal">
+            <input name="to" type="date" title="Sampai tanggal">
+            <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan no. HP</label>
+            <button class="btn primary">Terapkan</button>
+          </form>
+          <div class="table-wrap"><table id="itx-table"></table></div>
+          <div class="pager" id="itx-pager"></div>
+        </div>
+        <div id="itx-detail" class="card" hidden>
+          <div class="row-between">
+            <h3 id="itx-detail-title">Detail transaksi Ionbit</h3>
+            <button class="btn small" type="button" id="itx-detail-close">Tutup</button>
+          </div>
+          <div id="itx-detail-body"></div>
+        </div>
+        <div class="card">
           <div class="row-between"><h3>Nasabah</h3>
             <form id="tu-filters" class="filters-inline">
               <input name="q" placeholder="Cari nama">
@@ -225,6 +281,41 @@
             <button class="btn small" type="button" id="ot-class-reset">Tampilkan semua</button>
           </div>
           <div class="table-wrap"><table id="ot-class-table"></table></div>
+        </div>
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h3>Outlet Website (<code>rajaemasindonesia.co.id/#lokasi</code>)</h3>
+              <p class="muted" id="wot-status">memuat…</p>
+            </div>
+            <div class="actions">
+              <button class="btn" type="button" id="wot-preview-btn">Preview Crawl</button>
+              <button class="btn primary" type="button" id="wot-sync-btn">Sync &amp; Simpan</button>
+            </div>
+          </div>
+          <div id="wot-kpis" class="grid-4"></div>
+          <div id="wot-preview-box" hidden>
+            <div class="row-between">
+              <p id="wot-preview-summary" class="muted"></p>
+              <div class="actions">
+                <button class="btn small primary" type="button" id="wot-preview-commit">Simpan ke DB</button>
+                <button class="btn small" type="button" id="wot-preview-close">Tutup preview</button>
+              </div>
+            </div>
+            <div class="table-wrap"><table id="wot-preview-table"></table></div>
+          </div>
+          <form class="filters" id="wot-filters">
+            <input name="q" placeholder="Cari nama / alamat / WA">
+            <select name="linked" aria-label="Tautan master">
+              <option value="">Semua status tautan</option>
+              <option value="1">Ter-link ke master outlet</option>
+              <option value="0">Belum ter-link</option>
+            </select>
+            <label class="check"><input type="checkbox" name="incomplete" value="1"> Hanya kolom belum lengkap</label>
+            <button class="btn primary">Terapkan</button>
+          </form>
+          <div class="table-wrap"><table id="wot-table"></table></div>
+          <div class="pager" id="wot-pager"></div>
         </div>
         <form class="card filters" id="ot-filters">
           <input name="q" placeholder="Cari nama / telepon / alamat">

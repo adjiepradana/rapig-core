@@ -4,7 +4,7 @@
 const TIME = 'TEXT COLLATE "C"';
 const NOW = `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
-export const SCHEMA_VERSION = 8; // changes need a step in initDb()
+export const SCHEMA_VERSION = 11; // changes need a step in initDb()
 
 /* ------------------------------------------------------------------ accounts, API keys, logs */
 
@@ -81,6 +81,7 @@ export const KARYAWAN = `
     kota              TEXT,
     kecamatan         TEXT,
     status_aktif      SMALLINT NOT NULL DEFAULT 1 CHECK (status_aktif IN (0,1)),
+    profil_json       JSONB,                    -- metadata HR non-sensitif (tanggal_masuk, status_kerja, gender, dll.)
     data_sensitif_enc TEXT,                     -- AES-256-GCM(JSON)
     created_at        ${TIME} NOT NULL DEFAULT ${NOW},
     updated_at        ${TIME} NOT NULL DEFAULT ${NOW}
@@ -547,4 +548,107 @@ export const LMS = `
   CREATE INDEX IF NOT EXISTS idx_lms_tx_rev ON lms_transactions (customer_review_google_maps);
 `;
 
-export const SCHEMA = [CONTROL, KARYAWAN, TRANSACTIONS, ROLLUPS, OUTLETS, MONCS_FOUNDATION, MONCS_PHASE2, MONCS_PHASE3, PRODUCTS, LMS].join('\n');
+export const MONCS_IONBIT_VISITS = `
+  CREATE TABLE IF NOT EXISTS moncs_ionbit_visits (
+    id                      TEXT PRIMARY KEY,          -- "<ionbit_customer_id>:<ionbit_outlet_id>:<tanggal>" atau "trx:<id>"
+    visit_date              TEXT,                      -- YYYY-MM-DD
+    date_suspect            SMALLINT NOT NULL DEFAULT 0 CHECK (date_suspect IN (0,1)),
+    recorded_at             ${TIME},
+    ionbit_customer_id      BIGINT,
+    customer_name           TEXT,
+    customer_phone_enc      TEXT,                      -- AES-256-GCM
+    customer_phone_e164_enc TEXT,                      -- AES-256-GCM
+    customer_phone_e164_idx TEXT,                      -- HMAC blind index
+    customer_phone_mask     TEXT,
+    customer_nik_idx        TEXT,
+    customer_nik_mask       TEXT,
+    ionbit_outlet_id        BIGINT,
+    outlet_name             TEXT,
+    branch_id               TEXT,
+    crm_outlet_id           TEXT,
+    branch_json             JSONB,
+    staff_json              JSONB,
+    transaction_count       INTEGER NOT NULL DEFAULT 0,
+    total                   BIGINT NOT NULL DEFAULT 0,
+    grand_total             BIGINT NOT NULL DEFAULT 0,
+    transactions_json       JSONB,
+    deleted                 SMALLINT NOT NULL DEFAULT 0 CHECK (deleted IN (0,1)),
+    moncs_updated_at        ${TIME},
+    synced_at               ${TIME} NOT NULL DEFAULT ${NOW}
+  );
+  CREATE INDEX IF NOT EXISTS idx_miv_date ON moncs_ionbit_visits (visit_date);
+  CREATE INDEX IF NOT EXISTS idx_miv_outlet ON moncs_ionbit_visits (ionbit_outlet_id);
+  CREATE INDEX IF NOT EXISTS idx_miv_crm_outlet ON moncs_ionbit_visits (crm_outlet_id);
+  CREATE INDEX IF NOT EXISTS idx_miv_cust ON moncs_ionbit_visits (ionbit_customer_id);
+  CREATE INDEX IF NOT EXISTS idx_miv_phone_idx ON moncs_ionbit_visits (customer_phone_e164_idx);
+  CREATE INDEX IF NOT EXISTS idx_miv_nik_idx ON moncs_ionbit_visits (customer_nik_idx);
+  CREATE INDEX IF NOT EXISTS idx_miv_updated ON moncs_ionbit_visits (moncs_updated_at);
+`;
+
+export const KARYAWAN_PROFIL_MIGRATION = `
+  ALTER TABLE karyawan ADD COLUMN IF NOT EXISTS profil_json JSONB;
+`;
+
+export const IONBIT_TX_META = `
+  CREATE TABLE IF NOT EXISTS ionbit_transaction_meta (
+    id                               BIGINT PRIMARY KEY, -- ID transaksi Ionbit
+    transaction_code                 TEXT,
+    date                             TEXT,
+    crm_created_at                   ${TIME},
+    crm_updated_at                   ${TIME},
+    total_transaction                BIGINT,
+    grand_total_transaction          BIGINT,
+    bonus                            BIGINT,
+    qty                              INTEGER,
+    referral_code                    TEXT,
+    customer_download_app            SMALLINT,
+    cs_rating                        NUMERIC(4,2),
+    cs_comment                       TEXT,
+    description                      TEXT,
+    reason_customer_not_download_app TEXT,
+    outlet_external_id               TEXT,
+    outlet_name                      TEXT,
+    customer_external_id             TEXT,
+    customer_name                    TEXT,
+    customer_phone_enc               TEXT,               -- AES-256-GCM
+    customer_phone_mask              TEXT,
+    product_external_id              TEXT,
+    product_name                     TEXT,
+    product_sku                      TEXT,
+    reference_id                     BIGINT,
+    reference_name                   TEXT,
+    transaction_type_id              BIGINT,
+    transaction_type_name            TEXT,
+    cs_external_id                   TEXT,
+    cs_name                          TEXT,
+    cs_email                         TEXT,
+    synced_at                        ${TIME} NOT NULL DEFAULT ${NOW}
+  );
+  CREATE INDEX IF NOT EXISTS idx_itm_date ON ionbit_transaction_meta (date);
+  CREATE INDEX IF NOT EXISTS idx_itm_outlet_date ON ionbit_transaction_meta (outlet_external_id, date);
+  CREATE INDEX IF NOT EXISTS idx_itm_type ON ionbit_transaction_meta (transaction_type_id);
+  CREATE INDEX IF NOT EXISTS idx_itm_ref ON ionbit_transaction_meta (reference_id);
+  CREATE INDEX IF NOT EXISTS idx_itm_cust ON ionbit_transaction_meta (customer_external_id);
+  CREATE INDEX IF NOT EXISTS idx_itm_cs ON ionbit_transaction_meta (cs_external_id);
+  CREATE INDEX IF NOT EXISTS idx_itm_code ON ionbit_transaction_meta (transaction_code);
+`;
+
+export const WEBSITE_OUTLETS = `
+  CREATE TABLE IF NOT EXISTS website_outlets (
+    nomor           INTEGER PRIMARY KEY,         -- nomor urut resmi 01..143 di rajaemasindonesia.co.id/#lokasi
+    nama_outlet     TEXT NOT NULL,
+    alamat          TEXT,
+    hp_whatsapp     TEXT,
+    wa_url          TEXT,
+    jam_operasional TEXT,
+    catatan         TEXT,
+    maps_url        TEXT,
+    outlet_id       BIGINT,                      -- tautan opsional ke outlets.id
+    source_url      TEXT NOT NULL,
+    synced_at       ${TIME} NOT NULL DEFAULT ${NOW}
+  );
+  CREATE INDEX IF NOT EXISTS idx_wo_name_lower ON website_outlets (lower(nama_outlet));
+  CREATE INDEX IF NOT EXISTS idx_wo_outlet_id ON website_outlets (outlet_id);
+`;
+
+export const SCHEMA = [CONTROL, KARYAWAN, TRANSACTIONS, ROLLUPS, OUTLETS, MONCS_FOUNDATION, MONCS_PHASE2, MONCS_PHASE3, PRODUCTS, LMS, MONCS_IONBIT_VISITS, IONBIT_TX_META, WEBSITE_OUTLETS].join('\n');

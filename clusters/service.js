@@ -17,10 +17,13 @@ import * as lms from './handlers/lmsRepo.js';
 import * as compatV1 from './handlers/compatV1Repo.js';
 import { getSyncStatus, testMoncsConnection, runMoncsSync, resetSyncCursor, listCutoffs, upsertCutoff, deleteCutoff, startMoncsScheduler } from './sync/moncsSync.js';
 import { getLmsStatus, runLmsSync } from './sync/ionbitLmsSync.js';
+import { getIonbitTxStatus, syncIonbitTransactions, resetIonbitTxCursor, startIonbitTxScheduler } from './sync/ionbitTxSync.js';
+import { previewWebsiteOutlets, syncWebsiteOutlets } from './sync/websiteOutletsSync.js';
 import { runImport } from './import/importer.js';
 import { exportData } from './import/exporter.js';
 import { clearData } from './clear.js';
 import * as nasabah from './handlers/nasabahRepo.js';
+import * as ionbitTx from './handlers/ionbitTxRepo.js';
 
 const HOST = process.env.CLUSTER_HOST || '127.0.0.1';
 const PORT = Number(process.env.CLUSTER_PORT || 9001);
@@ -174,6 +177,22 @@ const server = http.createServer(async (req, res) => {
         const body = await readJson(req);
         return send(res, 200, await runLmsSync(body || {}), startedAt);
       }
+      if (rest.join('/') === 'ionbit-tx/status' && req.method === 'GET') {
+        return send(res, 200, await getIonbitTxStatus(), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-tx/sync' && req.method === 'POST') {
+        const body = await readJson(req);
+        return send(res, 200, await syncIonbitTransactions(body || {}), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-tx/reset-cursor' && req.method === 'POST') {
+        return send(res, 200, await resetIonbitTxCursor(), startedAt);
+      }
+      if (rest.join('/') === 'website-outlets/preview' && req.method === 'GET') {
+        return send(res, 200, await previewWebsiteOutlets(), startedAt);
+      }
+      if (rest.join('/') === 'website-outlets/sync' && req.method === 'POST') {
+        return send(res, 200, await syncWebsiteOutlets(), startedAt);
+      }
       if (rest[0] === 'moncs' && rest[1] === 'cutoffs' && rest[2] && req.method === 'DELETE') {
         const ok = await deleteCutoff(rest[2]);
         if (!ok) throw new HttpError(404, 'NOT_FOUND', 'cutoff not found');
@@ -181,13 +200,14 @@ const server = http.createServer(async (req, res) => {
       }
       throw new HttpError(404, 'NOT_FOUND', 'route not found');
     }
-    const repo = head === 'transactions' && rest[0] === 'nasabah' ? nasabah : REPOS[head];
+    const isIonbitTx = head === 'transactions' && rest[0] === 'ionbit';
+    const repo = isIonbitTx ? ionbitTx : (head === 'transactions' && rest[0] === 'nasabah' ? nasabah : REPOS[head]);
     if (!repo) throw new HttpError(404, 'UNKNOWN_CLUSTER', `unknown cluster "${head}"`);
 
     const body = await readJson(req);
     const result = await repo.handle({
       method: req.method,
-      segments: rest,
+      segments: isIonbitTx ? rest.slice(1) : rest,
       query: url.searchParams,
       body,
       actor: actorFrom(req),
@@ -212,14 +232,17 @@ const server = http.createServer(async (req, res) => {
 server.keepAliveTimeout = 65_000;
 await get('SELECT versi FROM skema'); // fail fast when main.js has not prepared the database
 let stopScheduler = () => {};
+let stopIonbitTxScheduler = () => {};
 server.listen(PORT, HOST, () => {
   console.log(`[clusters] data engine listening on http://${HOST}:${PORT}`);
   stopScheduler = startMoncsScheduler();
+  stopIonbitTxScheduler = startIonbitTxScheduler();
   process.send?.({ type: 'ready', service: 'clusters' });
 });
 
 function shutdown() {
   stopScheduler();
+  stopIonbitTxScheduler();
   server.close(async () => { await closeDb().catch(() => {}); process.exit(0); });
   setTimeout(() => process.exit(0), 3000).unref();
 }

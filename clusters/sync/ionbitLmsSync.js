@@ -184,7 +184,9 @@ export async function syncLmsTransactions(input = {}, opts = {}) {
                 Number.isSafeInteger(t.grand_total_transaction) ? t.grand_total_transaction : null,
                 Number.isSafeInteger(t.qty) ? t.qty : null,
                 dl, rev,
-                typeof t.cs_rating === 'number' && Number.isFinite(t.cs_rating) ? t.cs_rating : null,
+                typeof t.cs_rating === 'number' && Number.isFinite(t.cs_rating)
+                  ? t.cs_rating
+                  : (typeof t.cs_rating === 'string' && t.cs_rating.trim() !== '' && Number.isFinite(Number(t.cs_rating)) ? Number(t.cs_rating) : null),
                 t.cs_comment ?? null,
                 t.customer_service?.id !== undefined && t.customer_service?.id !== null ? String(t.customer_service.id) : null,
                 t.customer_service?.name ?? null,
