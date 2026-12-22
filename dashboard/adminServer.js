@@ -386,6 +386,12 @@ async function api(req, res, path, query, user) {
   // Ionbit transaction metadata sync control plane (low-load, resumable, include_type_6=1).
   if (a === 'ionbit-tx') {
     if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/ionbit-tx/status', { actor: user.sub }));
+    if (b === 'progress' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/ionbit-tx/progress', { actor: user.sub }));
+    if (b === 'stop' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/ionbit-tx/stop', { actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_TX_STOP', detail: out });
+      return sendJson(res, 200, out);
+    }
     if (b === 'sync' && M === 'POST') {
       const body = await readJson(req, 8192);
       const out = await clusterFetch('POST', '/internal/ionbit-tx/sync', { body, actor: user.sub, timeoutMs: 300_000 });
@@ -417,7 +423,7 @@ async function api(req, res, path, query, user) {
       return sendJson(res, 200, await clusterFetch('GET', '/internal/staff-cs/status', { actor: user.sub }));
     }
     if (b === 'sync' && M === 'POST') {
-      const out = await clusterFetch('POST', '/internal/staff-cs/sync', { actor: user.sub, timeoutMs: 60_000 });
+      const out = await clusterFetch('POST', '/internal/staff-cs/sync', { actor: user.sub, timeoutMs: 120_000 });
       await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'STAFF_CS_SYNC', detail: { staffFetched: out.staffFetched, totalFrontliner: out.totalFrontliner } });
       return sendJson(res, 200, out);
     }

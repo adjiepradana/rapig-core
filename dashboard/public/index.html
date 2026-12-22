@@ -100,6 +100,18 @@
       <!-- Karyawan -->
       <section data-panel="karyawan" hidden>
         <header class="page-head"><h1>Karyawan</h1><span class="muted">semua divisi dalam satu data</span></header>
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h3>Sinkronisasi API Staff (<code>api-staff.rajaemas.cloud</code>)</h3>
+              <p class="muted" id="kr-sync-status">memuat…</p>
+            </div>
+            <div class="actions">
+              <button class="btn primary" type="button" id="kr-sync-api">Sync dari API Staff</button>
+            </div>
+          </div>
+          <p class="muted">Menarik seluruh data dari <code>GET /api/staff</code> (upsert ke <code>karyawan</code>, PII tetap terenkripsi), lalu memperbarui 6 cluster di tab <strong>Customer Service</strong> secara otomatis.</p>
+        </div>
         <form class="card filters" id="kr-filters">
           <input name="q" placeholder="Cari nama / NIP">
           <input name="divisi" placeholder="Divisi" list="dl-divisi">
@@ -184,9 +196,18 @@
             <input name="outlet_ids" placeholder="Filter outlet_ids (mis. 42,44,45)">
             <input name="maxPages" type="number" min="1" max="100" value="10" title="Maks halaman per batch (100 baris/hal)" aria-label="Maks halaman per batch">
             <button class="btn primary" id="itx-sync-btn">Sync batch</button>
+            <button class="btn danger" type="button" id="itx-stop-btn" hidden>Hentikan batch</button>
           </form>
+          <div id="itx-progress-wrap" class="sync-progress-wrap" hidden>
+            <div class="row-between">
+              <strong id="itx-progress-label">Menyiapkan sinkronisasi…</strong>
+              <span class="muted" id="itx-progress-eta">Estimasi dihitung…</span>
+            </div>
+            <progress id="itx-progress-bar" class="sync-progress" max="100" aria-label="Progres sinkronisasi transaksi Ionbit"></progress>
+            <p class="muted" id="itx-progress-meta"></p>
+          </div>
           <p class="muted">Batch kecil &amp; <em>resumable</em> (default 10 halaman / 1.000 baris per klik, jeda 300 ms antar halaman) agar ringan di server. Tidak mengubah ledger <code>gold_transactions</code>.</p>
-          <div id="itx-kpis" class="grid-4"></div>
+          <div id="itx-kpis" class="grid-3"></div>
           <form class="filters" id="itx-filters">
             <input name="q" placeholder="Cari kode / nasabah / produk">
             <select name="channel" aria-label="Channel">
@@ -204,6 +225,9 @@
             <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan no. HP</label>
             <button class="btn primary">Terapkan</button>
           </form>
+          <div class="row-between">
+            <span class="muted" id="itx-total-badge">–</span>
+          </div>
           <div class="table-wrap"><table id="itx-table"></table></div>
           <div class="pager" id="itx-pager"></div>
         </div>

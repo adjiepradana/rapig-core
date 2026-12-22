@@ -178,3 +178,60 @@ label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--i
 .danger-zone h3 { color: var(--critical-text); }
 .stat-btn { text-align: left; cursor: pointer; font: inherit; color: inherit; background: var(--card, #fff); }
 .stat-btn.active { border-color: var(--accent, #a87b16); box-shadow: 0 0 0 1px var(--accent, #a87b16); }
+.stat-nominal { display: block; font-size: 13px; font-weight: 600; color: var(--brand); margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+/* sync progress bar (native <progress>, CSP-safe) */
+.sync-progress-wrap {
+  margin: 10px 0 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--grid);
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: grid;
+  gap: 8px;
+}
+.sync-progress-wrap p { margin: 0; font-size: 12px; }
+.sync-progress-wrap.is-done { border-color: #2e8b57; }
+.sync-progress-wrap.is-error { border-color: var(--critical-text); }
+.sync-progress {
+  width: 100%;
+  height: 10px;
+  border: none;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--grid);
+}
+.sync-progress::-webkit-progress-bar {
+  background: var(--grid);
+  border-radius: 999px;
+}
+.sync-progress::-webkit-progress-value {
+  background: var(--brand);
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+.sync-progress::-moz-progress-bar {
+  background: var(--brand);
+  border-radius: 999px;
+}
+.sync-progress-wrap.is-done .sync-progress::-webkit-progress-value { background: #2e8b57; }
+.sync-progress-wrap.is-done .sync-progress::-moz-progress-bar { background: #2e8b57; }
+.sync-progress-wrap.is-error .sync-progress::-webkit-progress-value { background: var(--critical); }
+.sync-progress-wrap.is-error .sync-progress::-moz-progress-bar { background: var(--critical); }
+@keyframes sync-indeterminate {
+  0% { background-position: 0 0; }
+  100% { background-position: 40px 0; }
+}
+.sync-progress:not([value]) {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--brand) 0px,
+    var(--brand) 10px,
+    var(--grid) 10px,
+    var(--grid) 20px
+  );
+  background-size: 28px 28px;
+  animation: sync-indeterminate 1s linear infinite;
+}

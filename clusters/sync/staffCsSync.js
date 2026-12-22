@@ -14,7 +14,7 @@ import { nowIso } from '../handlers/common.js';
 import { runImport } from '../import/importer.js';
 
 const DEFAULT_BASE_URL = 'https://api-staff.rajaemas.cloud';
-const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 90_000;
 const SOURCE = 'staff_api';
 const RESOURCE = 'customer_services';
 
@@ -181,7 +181,7 @@ export async function syncCsFromKaryawan() {
 }
 
 /** Fetches GET /api/staff -> upserts `karyawan` -> clusters Frontliners into `customer_services`. */
-export async function syncCsFromStaffApi({ actor = { id: 'dashboard:admin', type: 'dashboard', role: 'admin', cabang: null }, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export async function syncCsFromStaffApi({ actor = { id: 'dashboard:admin', type: 'dashboard', role: 'admin', cabang: null }, timeoutMs = Number(process.env.STAFF_API_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS } = {}) {
   if (syncing) throw Object.assign(new Error('sinkronisasi CS sedang berjalan'), { status: 409 });
   const { baseUrl, apiKey, configured, allowLocal } = getStaffCsConfig();
   if (!configured) {
