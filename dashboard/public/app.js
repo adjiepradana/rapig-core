@@ -789,6 +789,7 @@ async function loadTransactions() {
     { label: 'Terdaftar', fmt: (r) => fmtTime(r.created_at) },
   ], users.data);
   renderPager($('#tu-pager'), users, (o) => { tuState.offset = o; loadTransactions().catch(fail); });
+  await loadIonbitTx();
 }
 
 /* ------------------------------------------------------------------ bulk import */
@@ -1867,6 +1868,7 @@ function bindForms() {
 
   $('#tx-filters').addEventListener('submit', (e) => { e.preventDefault(); txState.filters = formObj(e.target); txState.offset = 0; loadTransactions().catch(fail); });
   $('#tu-filters').addEventListener('submit', (e) => { e.preventDefault(); tuState.filters = formObj(e.target); tuState.offset = 0; loadTransactions().catch(fail); });
+  const applyItxFilters = () => { itxState.filters = formObj($('#itx-filters')); itxState.offset = 0; loadIonbitTx().catch(fail); };
   $('#itx-filters').addEventListener('submit', (e) => { e.preventDefault(); applyItxFilters(); });
   $('#itx-filters').elements.channel.addEventListener('change', applyItxFilters);
   $('#itx-filters').elements.from.addEventListener('change', applyItxFilters);
