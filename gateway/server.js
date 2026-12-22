@@ -8,15 +8,15 @@ import http from 'node:http';
 import https from 'node:https';
 import { readFileSync, watch } from 'node:fs';
 import { dirname, basename } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { pipeline } from 'node:stream';
 import { createGzip, constants as zlib } from 'node:zlib';
-import { loadPolicies, validatePolicies } from '../shared/policies.js';
+import { CLUSTERS, loadPolicies, validatePolicies } from '../shared/policies.js';
 import { POLICIES_PATH, getSecrets } from '../shared/secrets.js';
-import { getDb } from '../clusters/dbManager.js';
+import { bulkInsert, closeDb, get, isUnavailable } from '../clusters/dbManager.js';
 import { Telemetry } from './telemetry.js';
 import {
-  GatewayError, clientIp, ipAllowed, authenticate, authorizeCluster, consumeNonce, issueToken, touchApiKey,
+  GatewayError, clientIp, proxyTrusted, secureTransport, ipAllowed, identify, verifySignature, authorizeCluster, consumeNonce, issueToken, touchApiKey,
 } from './middlewares/security.js';
 import { SlidingWindowLimiter } from './middlewares/rateLimiter.js';
 import { checkOperatingHours, upstreamDeadline } from './middlewares/timeControl.js';
@@ -27,7 +27,8 @@ const PORT = Number(process.env.GATEWAY_PORT || 8080);
 const HAS_TLS = Boolean(process.env.TLS_KEY_PATH && process.env.TLS_CERT_PATH);
 const HOST = process.env.GATEWAY_HOST || (HAS_TLS ? '0.0.0.0' : '127.0.0.1');
 const UPSTREAM = { host: process.env.CLUSTER_HOST || '127.0.0.1', port: Number(process.env.CLUSTER_PORT || 9001) };
-const ROUTE_RE = /^\/api\/(frontoffice|backoffice|transactions)(\/[^?#]*)?$/;
+const ROUTE_RE = /^\/api\/(karyawan|transactions|outlets|customer_services|monitoring_cs|products|lms)(\/[^?#]*)?$/;
+const COMPAT_V1_RE = /^\/api\/v1\/(outlets|customer-services)$/;
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
   'transfer-encoding', 'upgrade', 'host', 'content-length']);
 const STRIP_TO_UPSTREAM = new Set(['authorization', 'x-api-key', 'x-signature', 'cookie']);
@@ -43,7 +44,7 @@ const internalToken = getSecrets().internalToken;
 /* ------------------------------------------------------------------ dynamic policies */
 
 let policies = loadPolicies();
-const liveThrottles = { frontoffice: new Set(), backoffice: new Set(), transactions: new Set() };
+const liveThrottles = Object.fromEntries(CLUSTERS.map((c) => [c, new Set()]));
 
 function applyPolicies(next, source) {
   const { ok, errors, value } = validatePolicies(next);
@@ -80,22 +81,22 @@ watch(dirname(POLICIES_PATH), (_event, filename) => {
 
 let auditBuffer = [];
 function audit(entry) { auditBuffer.push(entry); }
-function flushAudit() {
+const AUDIT_TYPES = {
+  ts: 'text', category: 'text', request_id: 'text', actor: 'text', actor_type: 'text', ip: 'text', cluster: 'text', method: 'text',
+  path: 'text', status: 'int', latency_ms: 'float8', bytes_in: 'bigint', bytes_out: 'bigint', detail: 'text',
+};
+let flushing = null;
+/** One flush at a time; a call during a flush waits for it. */
+function flushAudit() { return flushing ??= writeAudit().finally(() => { flushing = null; }); }
+async function writeAudit() {
   if (!auditBuffer.length) return;
   const rows = auditBuffer;
   auditBuffer = [];
-  const db = getDb('control');
-  const stmt = db.prepare(`INSERT INTO audit_logs (ts, category, request_id, actor, actor_type, ip, cluster, method, path, status,
-                           latency_ms, bytes_in, bytes_out, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   try {
-    db.exec('BEGIN');
-    for (const r of rows) {
-      stmt.run(r.ts, r.category, r.requestId, r.actor ?? null, r.actorType ?? null, r.ip, r.cluster ?? null, r.method,
-        r.path, r.status, r.latencyMs, r.bytesIn ?? 0, r.bytesOut ?? 0, r.detail ?? null);
-    }
-    db.exec('COMMIT');
+    await bulkInsert('audit_logs', AUDIT_TYPES, rows.map((r) => ({
+      ...r, request_id: r.requestId, actor_type: r.actorType, latency_ms: r.latencyMs, bytes_in: r.bytesIn ?? 0, bytes_out: r.bytesOut ?? 0,
+    })));
   } catch (err) {
-    try { db.exec('ROLLBACK'); } catch { /* noop */ }
     console.error('[gateway] audit flush failed:', err.message);
     auditBuffer.unshift(...rows.slice(0, 10_000)); // retry next tick, bounded
   }
@@ -207,13 +208,14 @@ function proxy(req, res, ctx, cluster, subPath, search, body, identity, policy) 
 async function handle(req, res) {
   const t0 = performance.now();
   const ctx = {
-    requestId: randomUUID(), ip: clientIp(req, policies.global.trustProxy), cluster: null, identity: null,
+    requestId: randomUUID(), ip: clientIp(req, proxyTrusted(policies.global.trustProxy)), cluster: null, identity: null,
     bytesIn: 0, bytesOut: 0, rejectedBy: null, errorCode: null, upstreamMs: null,
   };
   res.setHeader('x-request-id', ctx.requestId);
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('cache-control', 'no-store');
   res.setHeader('x-frame-options', 'DENY');
+  if (secureTransport(req, policies.global.trustProxy)) res.setHeader('strict-transport-security', 'max-age=31536000');
   telemetry.requestStarted();
 
   res.once('close', () => {
@@ -237,7 +239,7 @@ async function handle(req, res) {
     const pathname = qIdx === -1 ? req.url : req.url.slice(0, qIdx);
     const search = qIdx === -1 ? '' : req.url.slice(qIdx);
 
-    if (pathname === '/health') return sendJson(res, 200, { status: 'ok', policiesVersion: policies.version });
+    if (pathname === '/health' || pathname === '/healthz') return sendJson(res, 200, { status: 'ok', policiesVersion: policies.version });
 
     if (pathname === '/auth/token') {
       ctx.isAuth = true;
@@ -247,14 +249,57 @@ async function handle(req, res) {
       ctx.bytesIn = raw.length;
       let creds;
       try { creds = JSON.parse(raw.toString('utf8') || '{}'); } catch { throw new GatewayError(400, 'INVALID_JSON', 'body must be JSON'); }
-      const out = issueToken(creds.username, creds.password, { ttlSec: 3600 });
+      // Also throttle per username so a distributed attack on one account is slowed down.
+      if (typeof creds.username === 'string') {
+        rateLimit(authLimiter, `authuser:${creds.username.slice(0, 64).toLowerCase()}`, { windowMs: 60_000, max: 20 }, res, 'authuser');
+      }
+      const out = await issueToken(creds.username, creds.password, { ttlSec: 3600 });
       ctx.identity = { id: `user:${creds.username}`, type: 'password' };
       return sendJson(res, 200, out);
     }
 
     // /api/nasabah is a short alias; it is governed by the "transactions" cluster policy and scope.
-    const m = ROUTE_RE.exec(pathname.replace(/^\/api\/nasabah(?=\/|$)/, '/api/transactions/nasabah'));
-    if (!m) throw new GatewayError(404, 'NOT_FOUND', 'unknown route; use /api/{frontoffice|backoffice|transactions}/...');
+    if (COMPAT_V1_RE.test(pathname)) {
+      const compatKey = String(process.env.COMPAT_V1_API_KEY || '').trim();
+      if (!compatKey) {
+        return sendJson(res, 503, { success: false, message: 'compatibility v1 endpoint is disabled (COMPAT_V1_API_KEY not set)' });
+      }
+      const compatIps = String(process.env.COMPAT_V1_IP_WHITELIST || '').split(',').map((s) => s.trim()).filter(Boolean);
+      if (compatIps.length && !ipAllowed(ctx.ip, compatIps)) {
+        return sendJson(res, 403, { success: false, message: `IP ${ctx.ip} is not allowed` });
+      }
+      if (req.method !== 'GET') {
+        return sendJson(res, 405, { success: false, message: 'only GET is allowed' });
+      }
+      const given = String(req.headers['x-api-key'] || '');
+      const ok = given && timingSafeEqual(
+        createHash('sha256').update(given).digest(),
+        createHash('sha256').update(compatKey).digest(),
+      );
+      if (!ok) return sendJson(res, 401, { success: false, message: 'Invalid API key' });
+      rateLimit(ipLimiter, `compat:${ctx.ip}`, policies.global.rateLimit, res, 'ip');
+      const resource = pathname.slice('/api/v1/'.length);
+      const upRes = await fetch(`http://${UPSTREAM.host}:${UPSTREAM.port}/internal/compat/v1/${resource}${search}`, {
+        headers: { 'x-internal-token': internalToken, 'x-request-id': ctx.requestId },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const json = await upRes.json().catch(() => ({ success: false, message: 'upstream error' }));
+      if (!upRes.ok) {
+        return sendJson(res, upRes.status, { success: false, message: json?.error?.message ?? 'upstream error' });
+      }
+      return sendJson(res, 200, json);
+    }
+
+    const m = ROUTE_RE.exec(
+      pathname
+        .replace(/^\/api\/nasabah(?=\/|$)/, '/api/transactions/nasabah')
+        .replace(/^\/api\/customer-services(?=\/|$)/, '/api/customer_services')
+        .replace(/^\/api\/monitoring-cs(?=\/|$)/, '/api/monitoring_cs'),
+    );
+    if (/^\/api\/(frontoffice|backoffice)(\/|$)/.test(pathname)) {
+      throw new GatewayError(410, 'ENDPOINT_MERGED', 'frontoffice and backoffice are one now: use /api/karyawan/employees and /api/karyawan/stats');
+    }
+    if (!m) throw new GatewayError(404, 'NOT_FOUND', 'unknown route; use /api/{karyawan|transactions|outlets|customer-services|monitoring-cs|products|lms}/...');
     const cluster = m[1];
     const subPath = m[2] ?? '';
     // Reject dot-segments in raw *and* percent-decoded form (WHATWG URL parsers treat %2e%2e as ..)
@@ -283,7 +328,16 @@ async function handle(req, res) {
     // 3. coarse per-IP limit before doing any expensive work
     rateLimit(ipLimiter, `ip:${ctx.ip}`, g.rateLimit, res, 'ip');
 
-    // 4. ingress limit (413) — body is buffered because the HMAC covers it
+    // 4. credential check + RBAC BEFORE buffering the body, so anonymous clients cannot make us hold large uploads
+    const identity = await identify(req);
+    if (req.destroyed) throw Object.assign(new Error('client aborted'), { code: 'ECONNRESET' }); // gone during the lookup
+    ctx.identity = identity;
+    if (identity.type === 'jwt' && !ipAllowed(ctx.ip, policy.ipWhitelistJwt)) {
+      throw new GatewayError(403, 'IP_NOT_ALLOWED', `IP ${ctx.ip} is not whitelisted for signed-in users of "${cluster}"`);
+    }
+    authorizeCluster(identity, cluster, policy);
+
+    // 5. ingress limit (413) — body is buffered because the HMAC covers it
     let body;
     try {
       body = await readBodyLimited(req, { maxBytes: policy.maxUploadBytes, bytesPerSec: policy.ingressBytesPerSec });
@@ -296,21 +350,24 @@ async function handle(req, res) {
     }
     ctx.bytesIn = body.length;
 
-    // 5. authentication, RBAC, anti-replay
-    const identity = authenticate(req, body);
-    ctx.identity = identity;
-    authorizeCluster(identity, cluster, policy);
-    if (identity.type === 'apikey' || policy.requireNonce) consumeNonce(identity.id, req, g.maxClockSkewMs);
+    // 6. HMAC over the body, then anti-replay (nonce is only burned by a valid signature)
+    verifySignature(identity, req, body);
+    delete identity._row;
+    if (identity.type === 'apikey' || policy.requireNonce) await consumeNonce(identity.id, req, g.maxClockSkewMs);
     if (identity.keyRowId) touchApiKey(identity.keyRowId);
 
-    // 6. per identity + cluster limit
+    // 7. per identity + cluster limit
     rateLimit(identityLimiter, `${identity.id}:${cluster}`, policy.rateLimit, res, 'cluster');
 
-    // 7. forward
+    // 8. forward
     await proxy(req, res, ctx, cluster, subPath, search, body, identity, policy);
   } catch (err) {
     if (err instanceof GatewayError) return sendError(res, ctx, err);
-    if (err?.code === 'ECONNRESET') { ctx.clientAborted = true; return; }
+    if (req.destroyed || res.destroyed) { ctx.clientAborted = true; return; }
+    if (isUnavailable(err)) {
+      console.error('[gateway] database unavailable:', err.message);
+      return sendError(res, ctx, new GatewayError(503, 'DB_BUSY', 'database unavailable, retry'));
+    }
     console.error('[gateway] unhandled error:', err);
     sendError(res, ctx, new GatewayError(500, 'GATEWAY_ERROR', 'internal gateway error'));
   }
@@ -327,7 +384,7 @@ server.requestTimeout = 60_000;
 server.keepAliveTimeout = 15_000;
 server.maxHeadersCount = 100;
 
-getDb('control');
+await get('SELECT versi FROM skema'); // fail fast when main.js has not prepared the database
 telemetry.start();
 server.listen(PORT, HOST, () => {
   console.log(`[gateway] listening on ${tls ? 'https' : 'http'}://${HOST}:${PORT} (policies v${policies.version})`);
@@ -338,9 +395,15 @@ server.listen(PORT, HOST, () => {
 });
 
 function shutdown() {
-  server.close(() => { flushAudit(); process.exit(0); });
+  const finish = async () => {
+    await flushAudit(); // a flush that was already running
+    await flushAudit(); // the rest
+    await closeDb().catch(() => {});
+    process.exit(0);
+  };
+  server.close(finish);
   server.closeIdleConnections?.();
-  setTimeout(() => { flushAudit(); process.exit(0); }, 5000).unref();
+  setTimeout(finish, 5000).unref();
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

@@ -47,7 +47,10 @@ export function blindIndex(value, purpose) {
 }
 
 export const PURPOSE = Object.freeze({
-  BACKOFFICE_PII: 'backoffice.data_sensitif',
+  EMPLOYEE_PII: 'backoffice.data_sensitif', // never change: stored data is encrypted with this name
   CUSTOMER_PHONE: 'transactions.no_telepon',
+  CUSTOMER_EXTRA: 'transactions.data_tambahan',
   API_HMAC_SECRET: 'control.api_hmac_secret',
+  MONCS_CUSTOMER_IDENTITY: 'moncs.customer_identity',
+  MONCS_CUSTOMER_PHONE: 'moncs.customer_phone',
 });

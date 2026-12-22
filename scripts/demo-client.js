@@ -51,11 +51,12 @@ const show = (label, r, expect) => {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const key = creds.demoBranchKey;
 
-  const list = show('branch key: GET /api/frontoffice/employees (own cabang)', await signedRequest('GET', '/api/frontoffice/employees?limit=5', undefined, key), [200, 403]);
-  if (list.status === 403) console.log('   (frontoffice is outside operating hours 08:00-21:00 WIB — expected outside the window)');
+  const list = show('branch key: GET /api/karyawan/employees (own cabang)', await signedRequest('GET', '/api/karyawan/employees?limit=5', undefined, key), [200, 403]);
+  if (list.status === 403) console.log('   (karyawan is outside operating hours 08:00-21:00 WIB — expected outside the window)');
   else console.log(`   ${list.json.total} employees visible, all from: ${[...new Set(list.json.data.map((e) => e.cabang_toko))].join(', ')}`);
 
-  show('branch key: GET /api/backoffice/employees  (RBAC)', await signedRequest('GET', '/api/backoffice/employees', undefined, key), 403);
+  show('branch key: include_sensitive=1 (RBAC)', await signedRequest('GET', '/api/karyawan/employees?include_sensitive=1', undefined, key), 403);
+  show('old address /api/backoffice/employees', await signedRequest('GET', '/api/backoffice/employees', undefined, key), 410);
 
   const phone = `0813${String(Date.now()).slice(-8)}`;
   const reg = show('branch key: POST /api/transactions/users (register)', await signedRequest('POST', '/api/transactions/users',
@@ -73,10 +74,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   // fetch() would normalize %2e%2e client-side, so send the raw path with node:http.
   const rawStatus = await new Promise((resolve, reject) => {
     const u = new URL(GATEWAY);
-    http.get({ host: u.hostname, port: u.port, path: '/api/frontoffice/%2e%2e/backoffice/employees', headers: { 'x-api-key': key.apiKey } },
+    http.get({ host: u.hostname, port: u.port, path: '/api/karyawan/%2e%2e/transactions/users', headers: { 'x-api-key': key.apiKey } },
       (r) => { r.resume(); resolve(r.statusCode); }).on('error', reject);
   });
-  show('encoded traversal /api/frontoffice/%2e%2e/backoffice/...', { status: rawStatus }, 400);
+  show('encoded traversal /api/karyawan/%2e%2e/transactions/...', { status: rawStatus }, 400);
 
   const big = { nama_user: 'x'.repeat(1_100_000) };
   show('upload > 1 MB to transactions (ingress limit)', await signedRequest('POST', '/api/transactions/users', big, key), 413);
@@ -88,9 +89,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (!tok.access_token) { console.log('✘ could not obtain JWT', tok); process.exit(1); }
   console.log('✔ admin JWT issued via POST /auth/token');
 
-  const bo = show('JWT admin: GET /api/backoffice/employees', await jwtRequest('GET', '/api/backoffice/employees?limit=3', tok.access_token), 200);
-  if (bo.json?.data) console.log(`   bandwidth header: ${bo.headers.get('x-bandwidth-limit')}; sample: ${bo.json.data[0]?.nama_lengkap} (${bo.json.data[0]?.divisi})`);
-  show('JWT admin: GET /api/backoffice/stats?group_by=divisi', await jwtRequest('GET', '/api/backoffice/stats?group_by=divisi', tok.access_token), 200);
+  const kr = show('JWT admin: GET /api/karyawan/employees', await jwtRequest('GET', '/api/karyawan/employees?limit=3', tok.access_token), [200, 403]);
+  if (kr.json?.data) console.log(`   ${kr.json.total} employees of all divisions; sample: ${kr.json.data[0]?.nama_lengkap} (${kr.json.data[0]?.divisi})`);
+  show('JWT admin: GET /api/karyawan/stats?group_by=divisi', await jwtRequest('GET', '/api/karyawan/stats?group_by=divisi', tok.access_token), [200, 403]);
   show('JWT admin: GET /api/transactions/audit/verify (hash chain)', await jwtRequest('GET', '/api/transactions/audit/verify', tok.access_token), 200)
     .json && console.log('  ', JSON.stringify((await jwtRequest('GET', '/api/transactions/audit/verify', tok.access_token)).json));
   show('no credentials', { status: (await fetch(`${GATEWAY}/api/transactions/stats`)).status }, 401);

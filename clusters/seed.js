@@ -1,9 +1,8 @@
 // Demo data (deterministic PRNG) so the dashboard has something to show on first run.
 // Runs only when the cluster tables are empty. Opt in with SEED_DEMO=1.
-import { getDb, withTransaction } from './dbManager.js';
-import { encrypt, encryptJson, blindIndex, PURPOSE } from './cryptoVault.js';
-import { appendAudit, maskPhone } from './handlers/transactionRepo.js';
-import { DIVISI } from './handlers/backofficeRepo.js';
+import { get, transaction } from './dbManager.js';
+import { buildEmployee, insertEmployees } from './handlers/karyawanRepo.js';
+import { appendAudit, buildUser, insertRecords, insertUsers, FLAG_OF } from './handlers/transactionRepo.js';
 
 function prng(seed) {
   let s = seed >>> 0;
@@ -27,85 +26,75 @@ const WILAYAH = [
 ];
 const FIRST = ['Andi', 'Budi', 'Citra', 'Dewi', 'Eko', 'Fitri', 'Gilang', 'Hendra', 'Indah', 'Joko', 'Kartika', 'Lestari', 'Made', 'Nur', 'Oki', 'Putri', 'Rizky', 'Sari', 'Teguh', 'Wahyu', 'Yuni', 'Agus', 'Bayu', 'Dian', 'Fajar', 'Ratna'];
 const LAST = ['Pratama', 'Saputra', 'Wijaya', 'Santoso', 'Hidayat', 'Lestari', 'Kusuma', 'Nugroho', 'Siregar', 'Hutapea', 'Wulandari', 'Permana', 'Setiawan', 'Rahmawati', 'Gunawan', 'Putra', 'Sitompul', 'Daeng', 'Ardiansyah'];
+// Demo values only: the API accepts any jabatan / divisi.
+const DIVISI = ['HRD', 'FINANCE', 'AUDIT', 'IT', 'LEGAL'];
 const ASAL = ['Kota Bandung', 'Kabupaten Bogor', 'Kota Depok', 'Kota Tangerang', 'Kabupaten Sleman', 'Kota Surabaya', 'Kabupaten Sidoarjo', 'Kota Medan', 'Kabupaten Garut', 'Kota Padang', 'Kota Palembang', 'Kabupaten Banyumas'];
 
-export function seedDemoData() {
+const isEmpty = async (table) => (await get(`SELECT COUNT(*) AS n FROM ${table}`)).n === 0;
+
+export const seedDemoData = () => transaction(async () => {
   const rnd = prng(20261211);
   const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
   const name = () => `${pick(FIRST)} ${pick(LAST)}`;
   const report = {};
+  const actor = { id: 'system:seed', type: 'system' };
 
-  const fo = getDb('frontoffice');
-  if (fo.prepare('SELECT COUNT(*) AS n FROM frontoffice_employees').get().n === 0) {
-    const ins = fo.prepare(`INSERT INTO frontoffice_employees (nip, nama_lengkap, jenis_pekerjaan, cabang_toko, provinsi, kota, kecamatan, status_aktif)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-    let n = 0;
-    withTransaction(fo, () => {
-      for (const [prov, kota, kecs] of WILAYAH) for (const kec of kecs) {
-        const cabang = `Raja Emas ${kec}`;
-        for (const jenis of ['kepala_toko', 'kasir', 'kasir', 'penaksir', 'penaksir']) {
-          n++;
-          ins.run(`FO${String(n).padStart(5, '0')}`, name(), jenis, cabang, prov, kota, kec, rnd() < 0.94 ? 1 : 0);
-        }
+  if (await isEmpty('karyawan')) {
+    const rows = [];
+    for (const [provinsi, kota, kecs] of WILAYAH) for (const kecamatan of kecs) {
+      for (const jabatan of ['kepala_toko', 'kasir', 'kasir', 'penaksir', 'penaksir']) {
+        rows.push({
+          nip: `RE${String(rows.length + 1).padStart(5, '0')}`, nama_lengkap: name(), jabatan, divisi: 'OPERASIONAL TOKO',
+          cabang_toko: `Raja Emas ${kecamatan}`, provinsi, kota, kecamatan, status_aktif: rnd() < 0.94 ? 1 : 0,
+        });
       }
-    });
-    report.frontoffice = n;
-  }
-
-  const bo = getDb('backoffice');
-  if (bo.prepare('SELECT COUNT(*) AS n FROM backoffice_employees').get().n === 0) {
-    const ins = bo.prepare(`INSERT INTO backoffice_employees (nip, nama_lengkap, divisi, asal_kota_kabupaten, data_sensitif_enc) VALUES (?, ?, ?, ?, ?)`);
-    withTransaction(bo, () => {
-      for (let i = 1; i <= 40; i++) {
-        const pii = {
+    }
+    for (let i = 0; i < 40; i++) {
+      rows.push(buildEmployee({
+        nip: `RE${String(rows.length + 1).padStart(5, '0')}`, nama_lengkap: name(), divisi: DIVISI[i % DIVISI.length], jabatan: 'staf', kota: pick(ASAL),
+        data_sensitif: {
           nik: `32${String(Math.floor(rnd() * 1e14)).padStart(14, '0')}`,
           alamat: `Jl. ${pick(LAST)} No. ${1 + Math.floor(rnd() * 120)}`,
           no_rekening: String(Math.floor(rnd() * 1e10)).padStart(10, '0'),
-        };
-        ins.run(`BO${String(i).padStart(5, '0')}`, name(), DIVISI[i % DIVISI.length], pick(ASAL), encryptJson(pii, PURPOSE.BACKOFFICE_PII));
-      }
-    });
-    report.backoffice = 40;
+        },
+      }, actor));
+    }
+    report.karyawan = await insertEmployees(rows);
   }
 
-  const tx = getDb('transactions');
-  if (tx.prepare('SELECT COUNT(*) AS n FROM transaction_users').get().n === 0) {
-    const insUser = tx.prepare(`INSERT INTO transaction_users (nama_user, no_telepon, no_telepon_idx, no_telepon_mask, status_jual, status_beli,
-                                provinsi, kota_kabupaten, kecamatan, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const insTx = tx.prepare(`INSERT INTO gold_transactions (user_id, jenis_aktivitas, gramasi, nominal, waktu_transaksi, request_id)
-                              VALUES (?, ?, ?, ?, ?, 'seed')`);
-    const actor = { id: 'system:seed', type: 'system' };
+  if (await isEmpty('transaction_users')) {
     const now = Date.now();
-    let records = 0;
-    withTransaction(tx, () => {
-      for (let i = 1; i <= 120; i++) {
-        const [prov, kota, kecs] = pick(WILAYAH);
-        const kec = pick(kecs);
-        const phone = `08${String(1100000000 + i * 7919).slice(0, 10)}`;
-        const regAt = now - Math.floor(rnd() * 30 * 86400_000);
-        const ops = [];
-        const k = Math.floor(rnd() * 5); // 0 => hanya daftar
-        for (let j = 0; j < k; j++) ops.push(rnd() < 0.55 ? 'BELI_EMAS' : 'JUAL_EMAS');
-        const u = insUser.run(name(), encrypt(phone, PURPOSE.CUSTOMER_PHONE), blindIndex(phone, PURPOSE.CUSTOMER_PHONE), maskPhone(phone),
-          ops.includes('JUAL_EMAS') ? 1 : 0, ops.includes('BELI_EMAS') ? 1 : 0, prov, kota, kec, new Date(regAt).toISOString());
-        const uid = Number(u.lastInsertRowid);
-        insTx.run(uid, 'HANYA_DAFTAR', 0, 0, new Date(regAt).toISOString());
-        appendAudit(tx, { requestId: 'seed', actor, action: 'HANYA_DAFTAR', entity: 'transaction_users', entityId: uid, payload: { uid } });
-        records++;
-        let t = regAt;
-        for (const op of ops) {
-          t += Math.floor(rnd() * (now - t) * 0.5);
-          const gram = [0.5, 1, 2, 5, 10, 25][Math.floor(rnd() * 6)];
-          const price = op === 'BELI_EMAS' ? 2_450_000 : 2_310_000;
-          const nominal = Math.round(gram * price * (0.98 + rnd() * 0.04));
-          const r = insTx.run(uid, op, gram, nominal, new Date(t).toISOString());
-          appendAudit(tx, { requestId: 'seed', actor, action: op, entity: 'gold_transactions', entityId: Number(r.lastInsertRowid), payload: { uid, gram, nominal } });
-          records++;
-        }
+    const users = [];
+    const records = [];
+    for (let i = 1; i <= 120; i++) {
+      const [provinsi, kota_kabupaten, kecs] = pick(WILAYAH);
+      let t = now - Math.floor(rnd() * 30 * 86400_000);
+      const waktu = new Date(t).toISOString();
+      const { row: user } = buildUser({
+        nama_user: name(), no_telepon: `08${String(1100000000 + i * 7919).slice(0, 10)}`, provinsi, kota_kabupaten, kecamatan: pick(kecs),
+      }, actor, waktu);
+      users.push(user);
+      records.push({ user, jenis_aktivitas: 'HANYA_DAFTAR', gramasi: 0, nominal: 0, waktu_transaksi: waktu, request_id: 'seed' });
+      for (let k = Math.floor(rnd() * 5); k > 0; k--) { // 0 => hanya daftar
+        const jenis_aktivitas = rnd() < 0.55 ? 'BELI_EMAS' : 'JUAL_EMAS';
+        t += Math.floor(rnd() * (now - t) * 0.5);
+        const gramasi = pick([0.5, 1, 2, 5, 10, 25]);
+        const price = jenis_aktivitas === 'BELI_EMAS' ? 2_450_000 : 2_310_000;
+        user[FLAG_OF[jenis_aktivitas]] = 1;
+        records.push({
+          user, jenis_aktivitas, gramasi, nominal: Math.round(gramasi * price * (0.98 + rnd() * 0.04)),
+          waktu_transaksi: new Date(t).toISOString(), request_id: 'seed',
+        });
       }
-    });
-    report.transactionUsers = 120;
-    report.goldTransactions = records;
+    }
+    await insertUsers(users);
+    for (const r of records) r.user_id = r.user.id;
+    await insertRecords(records);
+    await appendAudit(records.map((r) => ({
+      action: r.jenis_aktivitas, entity: 'gold_transactions', entityId: r.id, payload: { uid: r.user_id, gram: r.gramasi, nominal: r.nominal },
+    })), { requestId: 'seed', actor });
+    report.transactionUsers = users.length;
+    report.goldTransactions = records.length;
   }
   return report;
-}
+}, { ledger: true });

@@ -1,20 +1,20 @@
 // Master orchestrator: bootstraps secrets & databases, then runs three isolated processes
-//   clusters/service.js     (127.0.0.1:9001)  Multi-Cluster Data Engine
+//   clusters/service.js     (127.0.0.1:9001)  Data Engine
 //   gateway/server.js       (:8080)           Public API Gateway
 //   dashboard/adminServer.js (:3000)          Admin Dashboard & Control Plane
 // and relays IPC between them:
 //   gateway   --telemetry/requests/policy:applied-->  master  -->  dashboard (SSE)
 //   dashboard --policy:update-->                      master  -->  gateway (hot reload)
 import { fork } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, copyFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { DATA_DIR, ROOT_DIR, ensureSecrets } from './shared/secrets.js';
+import { DATA_DIR, ROOT_DIR, CONFIG_DIR, POLICIES_PATH, ensureSecrets } from './shared/secrets.js';
 import { loadPolicies } from './shared/policies.js';
 
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22 || (major === 22 && minor < 13)) {
-  console.error(`Node.js >= 22.13 required (node:sqlite without flags). Current: ${process.versions.node}`);
+  console.error(`Node.js >= 22.13 required (node:sqlite without flags, to read SQLite files that are imported). Current: ${process.versions.node}`);
   process.exit(1);
 }
 
@@ -22,16 +22,30 @@ if (major < 22 || (major === 22 && minor < 13)) {
 
 mkdirSync(DATA_DIR, { recursive: true });
 ensureSecrets();
+// When the config dir is relocated (e.g. onto the persistent volume) seed it once from the image defaults,
+// so policy edits made in the dashboard survive restarts.
+if (!existsSync(POLICIES_PATH)) {
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  copyFileSync(join(ROOT_DIR, 'config', 'policies.json'), POLICIES_PATH);
+  console.log(`[main] policies.json seeded into ${CONFIG_DIR}`);
+}
 loadPolicies(); // fail fast on a broken policies.json
 
-const { initAll, getDb, closeAll } = await import('./clusters/dbManager.js');
+const { initDb, closeDb } = await import('./clusters/dbManager.js');
+const { isFirstRun, moveEarlierData } = await import('./clusters/firstRun.js');
 const { createUser, createApiKey } = await import('./shared/controlStore.js');
-initAll();
+try {
+  await initDb();
+  await moveEarlierData(DATA_DIR);
+} catch (err) {
+  console.error('[main] database tidak siap:', err.message || err.code);
+  process.exit(1);
+}
 
-if (getDb('control').prepare('SELECT COUNT(*) AS n FROM admin_users').get().n === 0) {
+if (await isFirstRun()) {
   const password = process.env.ADMIN_PASSWORD || randomBytes(12).toString('base64url');
-  createUser({ username: process.env.ADMIN_USERNAME || 'admin', password, role: 'admin' });
-  const key = createApiKey({ label: 'Demo kasir app — Raja Emas Kebayoran Baru', cabangToko: 'Raja Emas Kebayoran Baru', scopes: ['frontoffice', 'transactions'] });
+  await createUser({ username: process.env.ADMIN_USERNAME || 'admin', password, role: 'admin' });
+  const key = await createApiKey({ label: 'Demo kasir app — Raja Emas Kebayoran Baru', cabangToko: 'Raja Emas Kebayoran Baru', scopes: ['karyawan', 'transactions'] });
   const creds = {
     note: 'Generated on first run. Move these somewhere safe and delete this file.',
     dashboard: { url: 'http://127.0.0.1:3000', username: process.env.ADMIN_USERNAME || 'admin', password },
@@ -45,10 +59,10 @@ if (getDb('control').prepare('SELECT COUNT(*) AS n FROM admin_users').get().n ==
 
 if (process.env.SEED_DEMO === '1') {
   const { seedDemoData } = await import('./clusters/seed.js');
-  const seeded = seedDemoData();
+  const seeded = await seedDemoData();
   if (Object.keys(seeded).length) console.log('[main] demo data seeded:', seeded);
 }
-closeAll(); // children open their own connections
+await closeDb(); // children open their own connections
 
 /* ------------------------------------------------------------------ process supervision */
 
@@ -68,7 +82,7 @@ function notifyDashboard(msg) {
 
 function start(name) {
   const child = fork(join(ROOT_DIR, SERVICES[name].script), [], {
-    env: { ...process.env, RAJA_SERVICE: name },
+    env: { ...process.env, RAPIG_SERVICE: name },
     execArgv: ['--disable-warning=ExperimentalWarning'],
   });
   children[name] = child;

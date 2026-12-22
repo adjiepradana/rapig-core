@@ -1,16 +1,18 @@
 {
   "name": "rapig-core",
   "version": "1.0.0",
-  "description": "Raja Emas Indonesia — API Gateway & Multi-Cluster Database (zero-dependency native Node.js)",
+  "description": "rapig-core — API Gateway & Database Karyawan, Nasabah, Transaksi (native Node.js + PostgreSQL)",
   "type": "module",
   "private": true,
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node main.js",
+    "start": "node --env-file-if-exists=.env main.js",
     "demo": "node scripts/demo-client.js",
-    "test": "node --test"
+    "test": "node --env-file-if-exists=.env --test test/*.test.js"
   },
-  "dependencies": {}
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
 }

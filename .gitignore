@@ -1,3 +1,4 @@
+node_modules/
 # Databases, secrets, passwords and backups never leave this machine
 data/*
 !data/.gitkeep
@@ -8,3 +9,4 @@ data/*
 *.pem
 *.key
 config/policies.json.tmp*
+__pycache__/
