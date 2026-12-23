@@ -69,7 +69,9 @@ function present({ data_sensitif_enc, ...row }, reveal = false) {
 
 async function list(query, actor) {
   const reveal = wantsReveal(query, actor);
-  const { where, params } = buildWhere(query, FILTERS, { like: ['nama_lengkap', 'nip'], extra: visibleTo(actor) });
+  const extra = visibleTo(actor);
+  if (actor.type === 'apikey' && !query.get('status_aktif')) extra.push(['status_aktif = 1', {}]);
+  const { where, params } = buildWhere(query, FILTERS, { like: ['nama_lengkap', 'nip'], extra });
   const { limit, offset } = pagination(query);
   const { n: total } = await get(`SELECT COUNT(*) AS n FROM karyawan ${where}`, params);
   const rows = await all(`SELECT * FROM karyawan ${where} ORDER BY lower(nama_lengkap), id LIMIT :limit OFFSET :offset`, { ...params, limit, offset });
@@ -78,7 +80,9 @@ async function list(query, actor) {
 
 async function stats(query, actor) {
   const groupBy = query.get('group_by') || 'divisi';
-  const { where, params } = buildWhere(query, FILTERS, { like: ['nama_lengkap', 'nip'], extra: visibleTo(actor) });
+  const extra = visibleTo(actor);
+  if (actor.type === 'apikey' && !query.get('status_aktif')) extra.push(['status_aktif = 1', {}]);
+  const { where, params } = buildWhere(query, FILTERS, { like: ['nama_lengkap', 'nip'], extra });
   if (groupBy === 'matrix') {
     return {
       group_by: 'divisi x kota',

@@ -128,7 +128,13 @@ async function syncFromKaryawanTx(now) {
 
 export async function getStaffCsStatus() {
   const { configured, baseUrl } = getStaffCsConfig();
-  const state = await get('SELECT * FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE]);
+  const [state, counts] = await Promise.all([
+    get('SELECT * FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE]),
+    get(`SELECT COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE status_aktif = 1) AS aktif,
+                COUNT(*) FILTER (WHERE status_aktif = 0) AS nonaktif
+         FROM karyawan`),
+  ]);
   return {
     configured,
     baseUrl,
@@ -138,6 +144,11 @@ export async function getStaffCsStatus() {
     lastCount: state?.last_count ?? 0,
     totalSynced: state?.total_synced ?? 0,
     lastFinishedAt: state?.last_finished_at ?? null,
+    karyawan: {
+      total: Number(counts?.total ?? 0),
+      aktif: Number(counts?.aktif ?? 0),
+      nonaktif: Number(counts?.nonaktif ?? 0),
+    },
   };
 }
 
@@ -202,11 +213,36 @@ export async function syncCsFromStaffApi({ actor = { id: 'dashboard:admin', type
     const rows = Array.isArray(body?.data) ? body.data : (Array.isArray(body) ? body : []);
     if (!rows.length) throw new Error('API Staff tidak mengembalikan data');
 
+    // Schema sanity guard: abort if API Staff spreadsheet columns are shifted (e.g. sub_divisi starts with "PT ").
+    const shiftedCount = rows.filter((r) => /^PT\.?\s/i.test(String(r?.sub_divisi ?? '').trim())).length;
+    if (shiftedCount > 0 && shiftedCount >= Math.max(1, Math.floor(rows.length * 0.05))) {
+      throw Object.assign(
+        new Error(`Data API Staff terindikasi kolom bergeser (${shiftedCount} dari ${rows.length} baris memiliki sub_divisi diawali "PT "). Sinkronisasi dibatalkan agar data karyawan & CS tidak rusak — perbaiki sumber api-staff.rajaemas.cloud terlebih dahulu.`),
+        { status: 502 },
+      );
+    }
+
     // 1. Upsert all employees into `karyawan` (preserves encrypted PII & HR metadata).
     const importResult = await runImport(Buffer.from(JSON.stringify(rows)), { commit: true, actor, target: 'karyawan' });
 
-    // 2. Cluster Frontliners into `customer_services` (CS, Koordinator, Vice Head, Head Store).
+    // 1b. Soft-deactivate employees whose NIP is no longer returned by API Staff (with >=80% safety guard).
     const now = nowIso();
+    const fetchedNips = [...new Set(rows.map((r) => String(r?.nip ?? '').trim()).filter(Boolean))];
+    const { n: activeBefore } = await get('SELECT COUNT(*) AS n FROM karyawan WHERE status_aktif = 1');
+    let karyawanDeactivated = 0;
+    let karyawanGuardSkipped = false;
+    if (fetchedNips.length > 0 && (Number(activeBefore) === 0 || fetchedNips.length >= Math.floor(Number(activeBefore) * 0.8))) {
+      karyawanDeactivated = await run(
+        `UPDATE karyawan
+         SET status_aktif = 0, updated_at = ?
+         WHERE status_aktif = 1 AND nip IS NOT NULL AND NOT (nip = ANY(?))`,
+        [now, fetchedNips],
+      );
+    } else {
+      karyawanGuardSkipped = true;
+    }
+
+    // 2. Cluster Frontliners into `customer_services` (propagates status_aktif=0 from `karyawan`).
     const csOut = await transaction(() => syncFromKaryawanTx(now));
 
     await run(
@@ -227,6 +263,8 @@ export async function syncCsFromStaffApi({ actor = { id: 'dashboard:admin', type
       syncedAt: now,
       staffFetched: rows.length,
       karyawanImport: importResult.clusters.karyawan,
+      karyawanDeactivated,
+      karyawanGuardSkipped,
       ...csOut,
     };
   } catch (err) {

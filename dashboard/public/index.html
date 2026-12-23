@@ -100,17 +100,25 @@
       <!-- Karyawan -->
       <section data-panel="karyawan" hidden>
         <header class="page-head"><h1>Karyawan</h1><span class="muted">semua divisi dalam satu data</span></header>
-        <div class="card">
-          <div class="row-between">
-            <div>
-              <h3>Sinkronisasi API Staff (<code>api-staff.rajaemas.cloud</code>)</h3>
-              <p class="muted" id="kr-sync-status">memuat…</p>
+        <div class="card sync-card">
+          <div class="sync-head">
+            <div class="sync-head-info">
+              <div class="sync-title-row">
+                <h3>Sinkronisasi API Staff</h3>
+                <span class="pill" id="kr-sync-pill">memuat…</span>
+              </div>
+              <p class="muted" id="kr-sync-status">Sumber: <code>api-staff.rajaemas.cloud</code></p>
             </div>
             <div class="actions">
               <button class="btn primary" type="button" id="kr-sync-api">Sync dari API Staff</button>
             </div>
           </div>
-          <p class="muted">Menarik seluruh data dari <code>GET /api/staff</code> (upsert ke <code>karyawan</code>, PII tetap terenkripsi), lalu memperbarui 6 cluster di tab <strong>Customer Service</strong> secara otomatis.</p>
+          <div id="kr-kpis" class="grid-3 sync-kpis"></div>
+          <div id="kr-sync-alert" class="sync-alert" hidden>
+            <strong id="kr-sync-alert-title">Sinkronisasi gagal</strong>
+            <p id="kr-sync-alert-body"></p>
+          </div>
+          <p class="muted sync-foot">Menarik data dari <code>GET /api/staff</code> (PII terenkripsi), menonaktifkan NIP yang sudah keluar tanpa menghapus riwayat, lalu memperbarui 6 cluster di tab <strong>Customer Service</strong>.</p>
         </div>
         <form class="card filters" id="kr-filters">
           <input name="q" placeholder="Cari nama / NIP">
@@ -121,7 +129,7 @@
           <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
           <input name="kota" placeholder="Kota">
           <input name="kecamatan" placeholder="Kecamatan">
-          <select name="status_aktif" aria-label="Status"><option value="">Semua status</option><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
+          <select name="status_aktif" aria-label="Status"><option value="1" selected>Aktif</option><option value="">Semua status</option><option value="0">Nonaktif</option></select>
           <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan data sensitif (didekripsi)</label>
           <button class="btn primary">Terapkan</button>
         </form>

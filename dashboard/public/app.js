@@ -488,7 +488,7 @@ async function loadPolicies(fill = true) {
 
 /* ------------------------------------------------------------------ karyawan */
 
-const krState = { filters: {}, offset: 0, limit: 25 };
+const krState = { filters: { status_aktif: '1' }, offset: 0, limit: 25 };
 async function loadKaryawan() {
   const { include_sensitive, ...filters } = krState.filters;
   const [list, stats, syncSt] = await Promise.all([
@@ -496,10 +496,61 @@ async function loadKaryawan() {
     api('GET', `/api/data/karyawan/stats?${qs({ ...filters, group_by: $('#kr-group').value })}`),
     api('GET', '/api/staff-cs/status'),
   ]);
-  const errTxt = syncSt.lastError ? ` · Error: ${syncSt.lastError}` : '';
-  $('#kr-sync-status').textContent = syncSt.configured
-    ? `STAFF_API_KEY aktif (${syncSt.baseUrl}) · Total DB: ${fmtNum(list.total)} · Status: ${syncSt.lastStatus} · Terakhir sync: ${fmtTime(syncSt.lastFinishedAt)}${errTxt}`
-    : `STAFF_API_KEY belum diisi di .env server (${syncSt.baseUrl}) · Total DB: ${fmtNum(list.total)}`;
+  const pill = $('#kr-sync-pill');
+  const statusEl = $('#kr-sync-status');
+  const alertEl = $('#kr-sync-alert');
+  if (!syncSt.configured) {
+    pill.className = 'pill status-warn';
+    pill.textContent = 'Belum diset';
+    statusEl.textContent = `STAFF_API_KEY belum diisi di .env server (${syncSt.baseUrl})`;
+  } else if (syncSt.running) {
+    pill.className = 'pill status-warn';
+    pill.textContent = 'Menyinkronkan…';
+    statusEl.textContent = `Mengambil data terbaru dari ${syncSt.baseUrl}`;
+  } else if (syncSt.lastStatus === 'error') {
+    pill.className = 'pill status-down';
+    pill.textContent = 'Perlu dicek';
+    statusEl.textContent = `Terakhir sync: ${fmtTime(syncSt.lastFinishedAt)} · Sumber: ${syncSt.baseUrl}`;
+  } else if (syncSt.lastStatus === 'ok') {
+    pill.className = 'pill status-up';
+    pill.textContent = 'Normal';
+    statusEl.textContent = `Terakhir sync: ${fmtTime(syncSt.lastFinishedAt)} · Sumber: ${syncSt.baseUrl}`;
+  } else {
+    pill.className = 'pill';
+    pill.textContent = 'Belum pernah sync';
+    statusEl.textContent = `Sumber: ${syncSt.baseUrl}`;
+  }
+  if (syncSt.lastError) {
+    const isShifted = /kolom bergeser/i.test(syncSt.lastError);
+    $('#kr-sync-alert-title').textContent = isShifted
+      ? 'Sinkronisasi ditahan otomatis — data sumber bergeser kolom'
+      : 'Sinkronisasi terakhir gagal';
+    $('#kr-sync-alert-body').textContent = isShifted
+      ? `${syncSt.lastError} Data karyawan & CS lokal tetap aman tidak ditimpa.`
+      : syncSt.lastError;
+    alertEl.hidden = false;
+  } else {
+    alertEl.hidden = true;
+  }
+  const krCnt = syncSt.karyawan ?? { aktif: 0, nonaktif: 0, total: list.total };
+  const activeFilter = krState.filters.status_aktif ?? '';
+  const pickKrStatus = (val) => () => {
+    const form = $('#kr-filters');
+    form.elements.status_aktif.value = val;
+    krState.filters = formObj(form);
+    krState.offset = 0;
+    loadKaryawan().catch(fail);
+  };
+  const krCard = (val, num, label) => h('button', {
+    type: 'button',
+    class: `card stat stat-btn${activeFilter === val ? ' active' : ''}`,
+    onclick: pickKrStatus(val),
+  }, h('strong', {}, fmtNum(num)), h('span', {}, label));
+  $('#kr-kpis').replaceChildren(
+    krCard('1', krCnt.aktif, 'Karyawan aktif (API Staff)'),
+    krCard('0', krCnt.nonaktif, 'Nonaktif (arsip)'),
+    krCard('', krCnt.total, 'Total riwayat DB'),
+  );
   $('#kr-sync-api').disabled = !syncSt.configured || syncSt.running;
   renderTable($('#kr-table'), [
     { label: 'NIP', key: 'nip' },
@@ -1839,7 +1890,9 @@ function bindForms() {
   });
   $('#policy-reload').addEventListener('click', () => loadPolicies(true).catch(fail));
 
-  $('#kr-filters').addEventListener('submit', (e) => { e.preventDefault(); krState.filters = formObj(e.target); krState.offset = 0; loadKaryawan().catch(fail); });
+  const applyKrFilters = () => { krState.filters = formObj($('#kr-filters')); krState.offset = 0; loadKaryawan().catch(fail); };
+  $('#kr-filters').addEventListener('submit', (e) => { e.preventDefault(); applyKrFilters(); });
+  $('#kr-filters').elements.status_aktif.addEventListener('change', applyKrFilters);
   $('#kr-group').addEventListener('change', () => loadKaryawan().catch(fail));
   $('#kr-sync-api').addEventListener('click', async (e) => {
     const btn = e.target;
@@ -1849,7 +1902,8 @@ function bindForms() {
     try {
       const out = await api('POST', '/api/staff-cs/sync', {});
       const kr = out.karyawanImport ?? {};
-      toast(`Sync API Staff selesai: ${fmtNum(out.staffFetched)} ditarik (baru ${fmtNum(kr.inserted ?? 0)}, update ${fmtNum(kr.updated ?? 0)}, sama ${fmtNum(kr.skipped ?? 0)}) · ${fmtNum(out.totalFrontliner)} masuk cluster CS`);
+      const offTxt = out.karyawanDeactivated ? `, nonaktif ${fmtNum(out.karyawanDeactivated)}` : '';
+      toast(`Sync API Staff selesai: ${fmtNum(out.staffFetched)} ditarik (baru ${fmtNum(kr.inserted ?? 0)}, update ${fmtNum(kr.updated ?? 0)}, sama ${fmtNum(kr.skipped ?? 0)}${offTxt}) · ${fmtNum(out.totalFrontliner)} masuk cluster CS`);
       await loadKaryawan();
     } catch (err) { fail(err); }
     finally { btn.disabled = false; btn.textContent = prev; }

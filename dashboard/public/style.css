@@ -235,3 +235,24 @@ label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--i
   background-size: 28px 28px;
   animation: sync-indeterminate 1s linear infinite;
 }
+
+/* user-friendly sync card (CSP-safe) */
+.sync-card { display: grid; gap: 12px; }
+.sync-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.sync-head-info { min-width: 0; flex: 1 1 280px; }
+.sync-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sync-title-row h3 { margin: 0; }
+.sync-head-info p { margin: 4px 0 0; font-size: 13px; }
+.sync-head .actions { margin-top: 0; flex-shrink: 0; }
+.sync-kpis { margin-bottom: 0; }
+.sync-alert {
+  padding: 12px 14px;
+  border: 1px solid var(--critical-text);
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: grid;
+  gap: 4px;
+}
+.sync-alert strong { color: var(--critical-text); font-size: 13px; }
+.sync-alert p { margin: 0; font-size: 13px; line-height: 1.45; color: var(--ink-2); }
+.sync-foot { margin: 0; font-size: 12px; }

@@ -37,13 +37,14 @@ const STAFF_PAYLOAD = {
   ],
 };
 
+let currentPayload = STAFF_PAYLOAD;
 const server = http.createServer((req, res) => {
   if (req.headers['x-api-key'] !== 'staff_cs_test_key') {
     res.writeHead(401, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ error: 'unauthorized' }));
   }
   res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify(STAFF_PAYLOAD));
+  res.end(JSON.stringify(currentPayload));
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 process.env.STAFF_API_BASE_URL = `http://127.0.0.1:${server.address().port}`;
@@ -137,6 +138,33 @@ test('syncCsFromStaffApi upserts karyawan, clusters 6 roles, and preserves legac
   const pruned = await pruneIonbitCs();
   assert.equal(pruned.deleted, 1);
   assert.equal(pruned.remaining, 6);
+
+  // Soft-deactivate employees removed from API Staff (and propagate to customer_services).
+  currentPayload = { total: 6, data: STAFF_PAYLOAD.data.filter((r) => r.nip !== 'EMA.002') };
+  const afterRemove = await syncCsFromStaffApi();
+  assert.equal(afterRemove.karyawanDeactivated, 1);
+  assert.equal(afterRemove.karyawanGuardSkipped, false);
+  assert.equal((await get("SELECT status_aktif FROM karyawan WHERE nip = 'EMA.002'")).status_aktif, 0);
+  assert.equal((await get("SELECT status_aktif FROM customer_services WHERE nip = 'EMA.002'")).status_aktif, 0);
+
+  // Safety guard skips mass deactivation if API Staff returns <80% of active rows.
+  currentPayload = { total: 1, data: [STAFF_PAYLOAD.data[0]] };
+  const guarded = await syncCsFromStaffApi();
+  assert.equal(guarded.karyawanDeactivated, 0);
+  assert.equal(guarded.karyawanGuardSkipped, true);
+  assert.equal((await get("SELECT status_aktif FROM karyawan WHERE nip = 'EMA.003'")).status_aktif, 1);
+
+  // Schema corruption guard rejects column-shifted payloads (sub_divisi starting with "PT ").
+  currentPayload = {
+    total: 2,
+    data: [
+      { nip: 'EMA.901', nama: 'SHIFTED ROW', sub_divisi: 'PT Raja Emas Indonesia', posisi: 'Frontliner', grade: 'Customer Service' },
+      { nip: 'EMA.902', nama: 'NORMAL ROW', sub_divisi: 'Frontliner', posisi_jabatan: 'Staff' },
+    ],
+  };
+  await assert.rejects(() => syncCsFromStaffApi(), /kolom bergeser/);
+  assert.equal(await get("SELECT id FROM karyawan WHERE nip = 'EMA.901'"), undefined);
+  currentPayload = STAFF_PAYLOAD;
 });
 
 test('v11 database upgrades cleanly to v12 adding jabatan, role, and unique nip index', async () => {
