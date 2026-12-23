@@ -840,7 +840,7 @@ async function loadTransactions() {
     { label: 'Terdaftar', fmt: (r) => fmtTime(r.created_at) },
   ], users.data);
   renderPager($('#tu-pager'), users, (o) => { tuState.offset = o; loadTransactions().catch(fail); });
-  await loadIonbitTx();
+  loadIonbitTx().catch(fail);
 }
 
 /* ------------------------------------------------------------------ bulk import */
