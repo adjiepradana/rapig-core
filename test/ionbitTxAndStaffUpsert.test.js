@@ -20,7 +20,7 @@ for (const k of ['RAPIG_MASTER_KEY', 'RAPIG_JWT_SECRET', 'RAPIG_INTERNAL_TOKEN']
 
 const { get, all, run, initDb, closeDb } = await import('../clusters/dbManager.js');
 const { SCHEMA_VERSION } = await import('../clusters/schema.js');
-const { syncIonbitTransactions, getIonbitTxStatus, getIonbitTxProgress, isWithinHoursWib } = await import('../clusters/sync/ionbitTxSync.js');
+const { syncIonbitTransactions, getIonbitTxStatus, getIonbitTxProgress, startAutoBackfill, stopAutoBackfill, fetchIonbitMonthlyTargets, listExpectedMonths, monthDateRange, isWithinHoursWib } = await import('../clusters/sync/ionbitTxSync.js');
 const ionbitTxRepo = await import('../clusters/handlers/ionbitTxRepo.js');
 const karyawanRepo = await import('../clusters/handlers/karyawanRepo.js');
 const { runImport } = await import('../clusters/import/importer.js');
@@ -144,6 +144,41 @@ test('ionbit_transaction_meta sync sends include_type_6=1, resumes gently, masks
   assert.equal(isWithinHoursWib(''), true);
   assert.equal(isWithinHoursWib('22-06', new Date('2026-12-22T16:00:00Z')), true);  // 23:00 WIB
   assert.equal(isWithinHoursWib('22-06', new Date('2026-12-22T06:00:00Z')), false); // 13:00 WIB
+
+  // Auto-backfill starts cleanly, exposes state in getIonbitTxProgress(), and stops gracefully.
+  const abStart = await startAutoBackfill({ maxPages: 1, delayMs: 200, restMs: 60_000 });
+  assert.equal(abStart.active, true);
+  assert.equal(getIonbitTxProgress().autoBackfill.active, true);
+  const abStop = stopAutoBackfill();
+  assert.equal(abStop.active, false);
+  await new Promise((r) => setTimeout(r, 50));
+
+  // Monthly coverage helpers & cached target refresh (Jul 2024..current).
+  assert.deepEqual(monthDateRange('2026-02'), { start_date: '2026-02-01', end_date: '2026-02-28' });
+  const expected = listExpectedMonths('2024-07', '2026-12');
+  assert.equal(expected.length, 30);
+  assert.equal(expected[0], '2026-12');
+  assert.equal(expected.at(-1), '2024-07');
+  const tgt = await fetchIonbitMonthlyTargets({ force: true });
+  assert.ok(tgt.total > 0);
+  const covStatus = await getIonbitTxStatus();
+  assert.ok(covStatus.coverage.months.length >= 30);
+  assert.equal(covStatus.coverage.remoteTotal, tgt.total);
+  const dec = covStatus.coverage.months.find((m) => m.ym === '2026-12');
+  assert.equal(dec.count, 3);
+  assert.equal(dec.target, 3);
+  assert.equal(dec.status, 'full');
+  const nov = covStatus.coverage.months.find((m) => m.ym === '2026-11');
+  assert.equal(nov.count, 0);
+  assert.equal(nov.status, 'empty');
+
+  // Smart mode picks an incomplete month automatically (skips full 2026-12) and stops safely.
+  const smartStart = await startAutoBackfill({ mode: 'smart', maxPages: 1, delayMs: 200, restMs: 60_000 });
+  assert.equal(smartStart.active, true);
+  assert.equal(smartStart.mode, 'smart');
+  assert.notEqual(smartStart.currentYm, '2026-12');
+  stopAutoBackfill();
+  await new Promise((r) => setTimeout(r, 50));
 
   // Channel filters & PII masking.
   const online = await callTx('GET', '', 'channel=online', apiKeyActor);

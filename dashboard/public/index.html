@@ -100,17 +100,25 @@
       <!-- Karyawan -->
       <section data-panel="karyawan" hidden>
         <header class="page-head"><h1>Karyawan</h1><span class="muted">semua divisi dalam satu data</span></header>
-        <div class="card">
-          <div class="row-between">
-            <div>
-              <h3>Sinkronisasi API Staff (<code>api-staff.rajaemas.cloud</code>)</h3>
-              <p class="muted" id="kr-sync-status">memuat…</p>
+        <div class="card sync-card">
+          <div class="sync-head">
+            <div class="sync-head-info">
+              <div class="sync-title-row">
+                <h3>Sinkronisasi API Staff</h3>
+                <span class="pill" id="kr-sync-pill">memuat…</span>
+              </div>
+              <p class="muted" id="kr-sync-status">Sumber: <code>api-staff.rajaemas.cloud</code></p>
             </div>
             <div class="actions">
               <button class="btn primary" type="button" id="kr-sync-api">Sync dari API Staff</button>
             </div>
           </div>
-          <p class="muted">Menarik seluruh data dari <code>GET /api/staff</code> (upsert ke <code>karyawan</code>, PII tetap terenkripsi), lalu memperbarui 6 cluster di tab <strong>Customer Service</strong> secara otomatis.</p>
+          <div id="kr-kpis" class="grid-3 sync-kpis"></div>
+          <div id="kr-sync-alert" class="sync-alert" hidden>
+            <strong id="kr-sync-alert-title">Sinkronisasi gagal</strong>
+            <p id="kr-sync-alert-body"></p>
+          </div>
+          <p class="muted sync-foot">Menarik data dari <code>GET /api/staff</code> (PII terenkripsi), menonaktifkan NIP yang sudah keluar tanpa menghapus riwayat, lalu memperbarui 6 cluster di tab <strong>Customer Service</strong>.</p>
         </div>
         <form class="card filters" id="kr-filters">
           <input name="q" placeholder="Cari nama / NIP">
@@ -121,7 +129,7 @@
           <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
           <input name="kota" placeholder="Kota">
           <input name="kecamatan" placeholder="Kecamatan">
-          <select name="status_aktif" aria-label="Status"><option value="">Semua status</option><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
+          <select name="status_aktif" aria-label="Status"><option value="1" selected>Aktif</option><option value="">Semua status</option><option value="0">Nonaktif</option></select>
           <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan data sensitif (didekripsi)</label>
           <button class="btn primary">Terapkan</button>
         </form>
@@ -170,34 +178,27 @@
           <span id="audit-result" class="muted"></span>
         </div>
         <div class="card"><h3>Riwayat transaksi</h3><div class="table-wrap"><table id="tx-table"></table></div><div class="pager" id="tx-pager"></div></div>
-        <div class="card">
-          <div class="row-between">
-            <div>
-              <h3>Transaksi Ionbit (<code>include_type_6=1</code>)</h3>
+        <div class="card sync-card">
+          <div class="sync-head">
+            <div class="sync-head-info">
+              <div class="sync-title-row">
+                <h3>Transaksi Ionbit</h3>
+                <span class="pill">include_type_6=1</span>
+              </div>
               <p class="muted" id="itx-config-info">memuat…</p>
             </div>
             <div class="actions">
-              <button class="btn small" type="button" id="itx-reset-cursor">Reset cursor</button>
+              <button class="btn small" type="button" id="itx-check-targets-btn">Cek jumlah Ionbit</button>
+              <button class="btn primary" type="button" id="itx-auto-btn">Lanjutkan otomatis</button>
             </div>
           </div>
-          <form class="filters" id="itx-sync-form">
-            <select name="range_date" aria-label="Rentang tanggal">
-              <option value="this_month">Bulan ini</option>
-              <option value="today">Hari ini</option>
-              <option value="yesterday">Kemarin</option>
-              <option value="last_7">7 hari terakhir</option>
-              <option value="last_30">30 hari terakhir</option>
-              <option value="last_month">Bulan lalu</option>
-              <option value="all_time">Semua waktu</option>
-              <option value="custom">Rentang kustom</option>
-            </select>
-            <input name="start_date" type="date" aria-label="Tanggal mulai" title="Isi jika rentang kustom">
-            <input name="end_date" type="date" aria-label="Tanggal akhir" title="Isi jika rentang kustom">
-            <input name="outlet_ids" placeholder="Filter outlet_ids (mis. 42,44,45)">
-            <input name="maxPages" type="number" min="1" max="100" value="10" title="Maks halaman per batch (100 baris/hal)" aria-label="Maks halaman per batch">
-            <button class="btn primary" id="itx-sync-btn">Sync batch</button>
-            <button class="btn danger" type="button" id="itx-stop-btn" hidden>Hentikan batch</button>
-          </form>
+          <div id="itx-overall-wrap" class="itx-overall" hidden>
+            <div class="row-between">
+              <strong id="itx-overall-label">–</strong>
+              <span class="muted" id="itx-overall-pct">–</span>
+            </div>
+            <progress id="itx-overall-bar" class="sync-progress" max="100" aria-label="Total progres arsip Ionbit"></progress>
+          </div>
           <div id="itx-progress-wrap" class="sync-progress-wrap" hidden>
             <div class="row-between">
               <strong id="itx-progress-label">Menyiapkan sinkronisasi…</strong>
@@ -206,7 +207,39 @@
             <progress id="itx-progress-bar" class="sync-progress" max="100" aria-label="Progres sinkronisasi transaksi Ionbit"></progress>
             <p class="muted" id="itx-progress-meta"></p>
           </div>
-          <p class="muted">Batch kecil &amp; <em>resumable</em> (default 10 halaman / 1.000 baris per klik, jeda 300 ms antar halaman) agar ringan di server. Tidak mengubah ledger <code>gold_transactions</code>.</p>
+          <div id="itx-coverage" class="itx-coverage" hidden>
+            <div class="row-between">
+              <strong id="itx-coverage-title">Cakupan per bulan (klik untuk langsung tarik)</strong>
+              <span class="muted" id="itx-coverage-range">–</span>
+            </div>
+            <div id="itx-coverage-months" class="itx-years"></div>
+            <p class="muted sync-foot">Data riil Ionbit tersedia mulai <strong>Juli 2024</strong> (2020 – Juni 2024 kosong). Bulan hijau dilewati otomatis saat klik <strong>Lanjutkan otomatis</strong>. Tidak mengubah ledger <code>gold_transactions</code>.</p>
+          </div>
+          <details class="itx-advanced">
+            <summary>Pengaturan lanjutan (rentang kustom, filter outlet, cursor)</summary>
+            <div class="itx-advanced-body">
+              <form class="filters" id="itx-sync-form">
+                <select name="range_date" aria-label="Rentang tanggal">
+                  <option value="this_month">Bulan ini</option>
+                  <option value="today">Hari ini</option>
+                  <option value="yesterday">Kemarin</option>
+                  <option value="last_7">7 hari terakhir</option>
+                  <option value="last_30">30 hari terakhir</option>
+                  <option value="last_month">Bulan lalu</option>
+                  <option value="all_time">Semua waktu</option>
+                  <option value="custom">Rentang kustom</option>
+                </select>
+                <input name="start_date" type="date" aria-label="Tanggal mulai" title="Isi jika rentang kustom">
+                <input name="end_date" type="date" aria-label="Tanggal akhir" title="Isi jika rentang kustom">
+                <input name="outlet_ids" placeholder="Filter outlet_ids (mis. 42,44,45)">
+                <input name="maxPages" type="number" min="1" max="100" value="10" title="Maks halaman per batch (100 baris/hal)" aria-label="Maks halaman per batch">
+                <button class="btn primary" id="itx-sync-btn">Sync batch</button>
+                <button class="btn danger" type="button" id="itx-stop-btn" hidden>Hentikan batch</button>
+                <button class="btn small" type="button" id="itx-reset-cursor">Reset cursor</button>
+              </form>
+              <p class="muted sync-foot">Batch manual default 10 hal./1.000 baris per klik (jeda 300 ms). Mode otomatis menarik 50 hal./batch lalu istirahat 10 dtk agar ringan di server.</p>
+            </div>
+          </details>
           <div id="itx-kpis" class="grid-3"></div>
           <form class="filters" id="itx-filters">
             <input name="q" placeholder="Cari kode / nasabah / produk">

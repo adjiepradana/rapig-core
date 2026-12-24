@@ -1,6 +1,6 @@
-# Dokumentasi API `rapig-core` (Karyawan, Outlet, Monitoring CS, LMS)
+# Dokumentasi API `rapig-core` (Karyawan, Outlet, Monitoring CS, LMS, Customer Service, Transaksi Ionbit)
 
-Sumber spesifikasi: codebase `rapig-core` branch `feat/monitoring-cs` (skema DB `v8`) dan pengecekan endpoint `https://rapig-core.richmee.xyz/`.
+Sumber spesifikasi: codebase `rapig-core` branch `main` (skema DB **`v12`**, commit `512ae35`) dan pengecekan endpoint `https://rapig-core.richmee.xyz/`.
 
 > **Penting — Perbedaan URL Dashboard vs API Gateway**
 >
@@ -25,7 +25,10 @@ Sumber spesifikasi: codebase `rapig-core` branch `feat/monitoring-cs` (skema DB 
 6. [API Outlet (`/api/outlets`)](#6-api-outlet-apioutlets)
 7. [API Monitoring CS (`/api/monitoring-cs`)](#7-api-monitoring-cs-apimonitoring-cs)
 8. [API LMS (`/api/lms`)](#8-api-lms-apilms)
-9. [Catatan Endpoint Tambahan](#9-catatan-endpoint-tambahan)
+9. [API Customer Service & Staff Operasional (`/api/customer-services`)](#9-api-customer-service--staff-operasional-apicustomer-services)
+10. [API Transaksi Ionbit (`/api/transactions/ionbit`)](#10-api-transaksi-ionbit-apitransactionsionbit)
+11. [Endpoint Control Plane Admin Dashboard](#11-endpoint-control-plane-admin-dashboard)
+12. [Catatan Endpoint Tambahan](#12-catatan-endpoint-tambahan)
 
 ---
 
@@ -39,6 +42,9 @@ Berdasarkan [config/policies.json](../config/policies.json) (default bawaan; dap
 | `outlets` | `/api/outlets` | **Read-only (`GET`)** | Buka 24 jam | `600 req / 60 dtk` | `5.000 ms` | `1 MB` | Semua IP |
 | `monitoring_cs` | `/api/monitoring-cs` atau `/api/monitoring_cs` | **Read-only (`GET`)** | Buka 24 jam | `600 req / 60 dtk` | `5.000 ms` | `1 MB` | Semua IP |
 | `lms` | `/api/lms` | **Read-only (`GET`)** | Buka 24 jam | `600 req / 60 dtk` | `5.000 ms` | `1 MB` | Semua IP |
+| `customer_services` | `/api/customer-services` | **Read-only (`GET`)** | Buka 24 jam | `600 req / 60 dtk` | `5.000 ms` | `1 MB` | Semua IP |
+| `transactions` | `/api/transactions` *(incl. `/ionbit`)* | Baca & Tulis *(khusus `/ionbit` read-only)* | Buka 24 jam | `600 req / 60 dtk` | `10.000 ms` | `1 MB` | Semua IP |
+| `products` | `/api/products` | **Read-only (`GET`)** | Buka 24 jam | `600 req / 60 dtk` | `5.000 ms` | `1 MB` | Semua IP |
 
 Pengaturan global:
 - **Timezone**: `Asia/Jakarta` (WIB)
@@ -247,7 +253,7 @@ Query parameters:
 | `provinsi` | string | Exact match provinsi |
 | `kota` | string | Exact match kota |
 | `kecamatan` | string | Exact match kecamatan |
-| `status_aktif` | `0` \| `1` | Filter status aktif |
+| `status_aktif` | `0` \| `1` | Filter status aktif *(untuk **API key**, default otomatis **`1`** jika tidak dikirim; kirim `0` untuk nonaktif)* |
 | `include_sensitive` | `1` | Khusus JWT `role=admin`: mendekripsi `data_sensitif` |
 | `limit`, `offset` | int | Default `50`, maks `500` |
 
@@ -623,6 +629,26 @@ Respons `200`:
 }
 ```
 
+### 7.6 Kunjungan Ionbit (`ionbit-visits`, Monitoring CS v1.11.0)
+
+#### `GET /api/monitoring-cs/ionbit-visits` *(alias: `ionbit_visits`)*
+Data kunjungan historis dari Monitoring CS (`moncs_ionbit_visits`). Nomor HP selalu disamarkan kecuali JWT `role=admin` menambahkan `?include_sensitive=1`.
+
+Query parameters:
+| Parameter | Tipe | Keterangan |
+| --- | --- | --- |
+| `ionbit_outlet_id` | int | Exact match ID outlet Ionbit |
+| `ionbit_customer_id` | int | Exact match ID customer Ionbit |
+| `phone` | string | Pencarian blind index nomor HP (dinormalisasi ke E.164) |
+| `nik` | string | Pencarian blind index NIK atau SHA-256 hex 64 karakter |
+| `date_from`, `date_to` | string (`YYYY-MM-DD`) | Filter rentang kolom `visit_date` |
+| `include_deleted` | `1` \| `true` | Sertakan baris dengan `deleted = 1` (default disembunyikan) |
+| `include_sensitive` | `1` | Khusus JWT `role=admin`: dekripsi nomor HP |
+| `limit`, `offset` | int | Default `50`, maks `500` |
+
+#### `GET /api/monitoring-cs/ionbit-visits/stats`
+Respons `200`: `total`, `deleted_count`, `date_suspect_count`, `linked_nik_count`, `total_transactions`, `total_nominal`, `grand_total_nominal`.
+
 ---
 
 ## 8. API LMS (`/api/lms`)
@@ -738,10 +764,136 @@ Respons `200`:
 
 ---
 
-## 9. Catatan Endpoint Tambahan
+## 9. API Customer Service & Staff Operasional (`/api/customer-services`)
 
-Di luar 4 cakupan utama di atas, Gateway `rapig-core` juga menyediakan:
-- `GET /api/transactions/*` & alias `/api/nasabah/*` (scope `transactions`)
-- `GET /api/customer-services/*` (scope `customer_services`)
+Scope wajib: `customer_services`.  
+Data bersumber dari **API Staff (`api-staff.rajaemas.cloud/api/staff`)** yang dikelompokkan ke **6 cluster operasional resmi** (hanya karyawan asli ber-NIP; akun generik tanpa NIP tidak dimasukkan):
+- Frontliner: `cs` (`CS`), `koordinator` (`Koordinator`), `vice_head` (`Vice Head`), `headstore` (`Head Store`)
+- Support operasional: `finance` (mempertahankan **`jabatan` HR asli** seperti `Staff`, `Manager (MG)`, `Manager Assistant`, `Leader Area`), `checker` (mempertahankan `jabatan` HR asli)
+
+API key bersifat **read-only (`GET` saja)** dan hanya melihat baris dengan `status_aktif = 1`. Operasi tulis hanya untuk JWT `role=admin`.
+
+### 9.1 Daftar Staff Operasional / Customer Service
+`GET /api/customer-services`
+
+Query parameters:
+| Parameter | Tipe | Keterangan |
+| --- | --- | --- |
+| `q` / `search` | string | Pencarian `ILIKE` pada `name`, `email`, `nip`, atau `outlet_name` |
+| `role` | enum | `cs` \| `koordinator` \| `vice_head` \| `headstore` \| `finance` \| `checker` |
+| `jabatan` | string | Exact match jabatan (case-insensitive) |
+| `cabang` / `outlet_name` | string | Pencarian `ILIKE` pada nama cabang/outlet |
+| `outlet_id` / `outlet_external_id` | string | Exact match ID outlet Ionbit |
+| `email` | string | Exact match email (case-insensitive) |
+| `has_outlet` | `1`/`true` \| `0`/`false` | Filter baris yang ter-link / tanpa outlet |
+| `status_aktif` | `0` \| `1` | Khusus admin (API key selalu `1`) |
+| `limit`, `offset` | int | Default `50`, maks `500` |
+| `page`, `per_page` | int | Alternatif pagination berbasis halaman |
+
+Contoh respons `200`:
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "external_id": null,
+      "moncs_staff_id": null,
+      "nip": "EMA.1023004",
+      "name": "Aan Amanah",
+      "email": null,
+      "outlet": { "id": null, "name": "RAJA EMAS - PUSAT" },
+      "outlet_external_id": null,
+      "outlet_name": "RAJA EMAS - PUSAT",
+      "jabatan": "Staff",
+      "role": "finance",
+      "karyawan_id": 120,
+      "crm_created_at": null,
+      "status_aktif": 1,
+      "created_at": "2026-12-22T02:00:00.000Z",
+      "updated_at": "2026-12-22T02:55:08.000Z"
+    }
+  ],
+  "total": 1313,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+### 9.2 Detail & Statistik
+- `GET /api/customer-services/{id}` — detail 1 record (`{ "data": { ... } }`).
+- `GET /api/customer-services/stats` — respons `200`:
+  ```json
+  {
+    "total": 1313,
+    "aktif": 1313,
+    "linkedOutlet": 1313,
+    "withoutOutlet": 0,
+    "withoutEmail": 12,
+    "linkedMoncs": 0,
+    "byRole": { "cs": 1085, "koordinator": 154, "vice_head": 24, "headstore": 32, "finance": 12, "checker": 6, "lainnya": 0 },
+    "byRoleAktif": { "cs": 1085, "koordinator": 154, "vice_head": 24, "headstore": 32, "finance": 12, "checker": 6, "lainnya": 0 }
+  }
+  ```
+
+### 9.3 Endpoint Tulis *(khusus JWT `role=admin`)*
+- `POST /api/customer-services` — tambah manual (`name` wajib).
+- `PATCH /api/customer-services/{id}` atau `PUT /api/customer-services/{id}` — ubah data / `status_aktif`.
+- `DELETE /api/customer-services/{id}` — nonaktifkan (`?permanen=1` hapus permanen).
+
+---
+
+## 10. API Transaksi Ionbit (`/api/transactions/ionbit`)
+
+Scope wajib: `transactions`.  
+Membaca tabel pendamping **`ionbit_transaction_meta`** (hasil sync `GET /transactions?include_type_6=1` dari Ionbit, **tanpa mengubah** ledger append-only `gold_transactions`). Seluruh endpoint bersifat **read-only (`GET` saja)**. Nomor telepon nasabah selalu disamarkan kecuali JWT `role=admin` menambahkan `?include_sensitive=1`.
+
+### 10.1 Daftar Transaksi Ionbit
+`GET /api/transactions/ionbit`
+
+Query parameters:
+| Parameter | Tipe | Keterangan |
+| --- | --- | --- |
+| `q` | string | Pencarian `ILIKE` pada `transaction_code`, `customer_name`, atau `product_name` |
+| `channel` | enum | `app` (`42`) \| `tiktok_shop` (`45`) \| `shopee` (`44`,`69`) \| `marketplace` (`44`,`45`,`69`) \| `online` (`42`,`44`,`45`,`69`) \| `offline` (toko fisik) |
+| `outlet_id` | string | Exact match `outlet_external_id` |
+| `transaction_type_id` | int | Filter tipe transaksi (mis. `6` = Beli, `1` = Jual) |
+| `reference_id` | int | Filter sumber referensi |
+| `cs_id` | string | Exact match `cs_external_id` |
+| `customer_id` | string | Exact match `customer_external_id` |
+| `download` / `customer_download_app` | `1`/`true` \| `0`/`false` | Filter status download aplikasi |
+| `from`, `to` | string (`YYYY-MM-DD`) | Filter rentang kolom `date` (`>= from`, `<= to`) |
+| `include_sensitive` | `1` | Khusus JWT `role=admin`: dekripsi `customer.phone` |
+| `limit`, `offset` | int | Default `50`, maks `500` |
+
+### 10.2 Detail & Statistik per Channel
+- `GET /api/transactions/ionbit/{id}` — detail lengkap 1 transaksi (`{ "data": { ... } }`).
+- `GET /api/transactions/ionbit/stats` — mendukung seluruh filter di atas; respons `200` berisi `total`, `total_nominal`, `grand_total_nominal`, `total_bonus`, `total_qty`, `download_count`, `avg_rating`, `total_ratings`, `byChannel`, `byType`, dan `byReference`.
+
+---
+
+## 11. Endpoint Control Plane Admin Dashboard
+
+Endpoint berikut dilayani **Admin Dashboard (`:3000` / lokal `:3001`)** menggunakan sesi login admin (bukan API Key Gateway):
+
+| Kelompok | Method & Path | Keterangan |
+| --- | --- | --- |
+| Staff / CS | `GET /api/staff-cs/status` | Status konfigurasi `STAFF_API_KEY` & sync terakhir |
+| Staff / CS | `POST /api/staff-cs/sync` | Tarik `GET /api/staff` (timeout 90 dtk, proxy 120 dtk) → upsert `karyawan` → soft-deactivate NIP yang hilang (guard `>= 80%`) → guard kolom bergeser (`HTTP 502`) → cluster 6 role `#cs` |
+| Staff / CS | `POST /api/staff-cs/sync-local` | Re-cluster `#cs` dari tabel `karyawan` lokal (0 request keluar) |
+| Staff / CS | `POST /api/staff-cs/prune-ionbit` | Hapus baris CS Ionbit lama tanpa NIP dan tanpa `moncs_staff_id` |
+| Transaksi Ionbit | `GET /api/ionbit-tx/status` | Status backfill, auto-sync, cursor, `countByChannel`, `nominalByChannel`, dan `progress` |
+| Transaksi Ionbit | `GET /api/ionbit-tx/progress` | Snapshot progres in-memory ringan (**0 query DB**, dipakai polling bar ETA) |
+| Transaksi Ionbit | `POST /api/ionbit-tx/sync` | Jalankan batch sync `mode='backfill'` (cursor `transactions_backfill`, terpisah dari auto-sync `today`) |
+| Transaksi Ionbit | `POST /api/ionbit-tx/stop` | *Graceful stop* setelah halaman berjalan selesai & cursor tersimpan |
+| Transaksi Ionbit | `POST /api/ionbit-tx/reset-cursor` | Reset cursor `transactions_backfill` saja |
+| Outlet Website | `GET /api/website-outlets/preview` | Preview hasil crawl `rajaemasindonesia.co.id/#lokasi` tanpa menulis DB |
+| Outlet Website | `POST /api/website-outlets/sync` | Simpan & tautkan 143 outlet resmi ke `website_outlets` |
+
+---
+
+## 12. Catatan Endpoint Tambahan
+
+Di luar cakupan utama di atas, Gateway `rapig-core` juga menyediakan:
+- `GET /api/transactions/*` & alias `/api/nasabah/*` (scope `transactions` — `transaction_users` & ledger `gold_transactions`)
 - `GET /api/products/*` (scope `products`)
 - Kompatibilitas Monitoring CS v1 (aktif hanya bila `COMPAT_V1_API_KEY` diset): `GET /api/v1/outlets` dan `GET /api/v1/customer-services` menggunakan header `X-API-Key` statis tanpa HMAC.
