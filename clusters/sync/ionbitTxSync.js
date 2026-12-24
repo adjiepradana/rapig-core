@@ -13,6 +13,9 @@ import { getIonbitConfig, ionbitGet } from './ionbitLmsClient.js';
 const SOURCE = 'ionbit';
 const RESOURCE = 'transactions';
 const RESOURCE_BACKFILL = 'transactions_backfill';
+const RESOURCE_TARGETS = 'monthly_targets';
+const MIN_DATA_YM = '2024-07';
+const TARGETS_TTL_MS = 60 * 60 * 1000;
 const DEFAULT_DELAY_MS = 300;
 const DEFAULT_MAX_PAGES = 10;
 
@@ -95,7 +98,219 @@ WHERE ionbit_transaction_meta.crm_updated_at IS DISTINCT FROM excluded.crm_updat
 let running = false;
 let cancelRequested = false;
 let liveProgress = null;
+const autoBackfill = {
+  active: false,
+  stopping: false,
+  mode: 'manual',
+  currentYm: null,
+  monthsDone: 0,
+  totalNewSession: 0,
+  totalExistingSession: 0,
+  completedYms: new Set(),
+  batchesDone: 0,
+  totalRowsSession: 0,
+  consecutiveErrors: 0,
+  lastError: null,
+  restingUntilMs: null,
+  maxPages: 50,
+  delayMs: 250,
+  restMs: 10_000,
+  rangeKey: null,
+  outletIds: '',
+  filter: null,
+  timer: null,
+};
 const sleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+
+function currentYmWib(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', timeZone: 'Asia/Jakarta' }).formatToParts(now);
+  const y = parts.find((p) => p.type === 'year')?.value;
+  const m = parts.find((p) => p.type === 'month')?.value;
+  return `${y}-${m}`;
+}
+
+export function monthDateRange(ym) {
+  const [y, m] = String(ym).split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  return {
+    start_date: `${ym}-01`,
+    end_date: `${ym}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+/** Lists months from `currentYmWib()` down to `MIN_DATA_YM` (newest first). */
+export function listExpectedMonths(fromYm = MIN_DATA_YM, toYm = currentYmWib()) {
+  const [fy, fm] = fromYm.split('-').map(Number);
+  const [ty, tm] = toYm.split('-').map(Number);
+  const out = [];
+  let y = ty;
+  let m = tm;
+  while (y > fy || (y === fy && m >= fm)) {
+    out.push(`${y}-${String(m).padStart(2, '0')}`);
+    m--;
+    if (m === 0) { m = 12; y--; }
+  }
+  return out;
+}
+
+function classifyMonthStatus(count, target) {
+  if (typeof target === 'number' && Number.isFinite(target)) {
+    if (target === 0) return 'full';
+    if (count >= target || (count > 0 && count / target >= 0.995)) return 'full';
+    if (count > 0) return 'partial';
+    return 'empty';
+  }
+  if (count >= 25_000) return 'full';
+  if (count > 0) return 'partial';
+  return 'empty';
+}
+
+function readCachedTargetsRow(row) {
+  const parsed = parseSavedCursor(row?.last_cursor);
+  if (!parsed || typeof parsed !== 'object' || !parsed.months || typeof parsed.months !== 'object') return null;
+  return {
+    fetchedAt: parsed.fetchedAt ?? row?.updated_at ?? null,
+    months: parsed.months,
+    total: Number(parsed.total ?? 0),
+    minYm: parsed.minYm ?? MIN_DATA_YM,
+  };
+}
+
+async function getMonthCountsMap() {
+  const rows = await all(
+    `SELECT LEFT(date, 7) AS ym, COUNT(*) AS count, MIN(date) AS min_date, MAX(date) AS max_date
+     FROM ionbit_transaction_meta
+     WHERE date ~ '^20[2-9][0-9]-[0-1][0-9]'
+     GROUP BY 1 ORDER BY 1 DESC LIMIT 60`,
+  );
+  const map = new Map();
+  for (const r of rows) {
+    map.set(r.ym, { ym: r.ym, count: Number(r.count), minDate: r.min_date, maxDate: r.max_date });
+  }
+  return { rows, map };
+}
+
+function buildMergedMonths(countMap, targets) {
+  const tMonths = targets?.months ?? {};
+  const expected = listExpectedMonths(MIN_DATA_YM);
+  const seen = new Set(expected);
+  const merged = expected.map((ym) => {
+    const row = countMap.get(ym);
+    const count = row?.count ?? 0;
+    const target = typeof tMonths[ym] === 'number' ? tMonths[ym] : null;
+    const status = classifyMonthStatus(count, target);
+    const percent = target !== null
+      ? (target === 0 ? 100 : Math.min(100, Math.round((count / target) * 100)))
+      : (status === 'full' ? 100 : null);
+    return {
+      ym,
+      count,
+      target,
+      percent,
+      status,
+      minDate: row?.minDate ?? null,
+      maxDate: row?.maxDate ?? null,
+    };
+  });
+  for (const [ym, row] of countMap.entries()) {
+    if (seen.has(ym)) continue;
+    const target = typeof tMonths[ym] === 'number' ? tMonths[ym] : null;
+    merged.push({
+      ym,
+      count: row.count,
+      target,
+      percent: target ? Math.min(100, Math.round((row.count / target) * 100)) : null,
+      status: classifyMonthStatus(row.count, target),
+      minDate: row.minDate,
+      maxDate: row.maxDate,
+    });
+  }
+  return merged.sort((a, b) => (a.ym < b.ym ? 1 : a.ym > b.ym ? -1 : 0));
+}
+
+/**
+ * Queries Ionbit's lightweight `per_page=1` metadata per month (Jul 2024..current)
+ * so the dashboard can show exact progress (`47.417 / 47.425`) and auto-skip full months.
+ * Cached in `sync_state` (`source='ionbit', resource='monthly_targets'`).
+ */
+export async function fetchIonbitMonthlyTargets({ force = false } = {}) {
+  const { configured } = getIonbitConfig();
+  if (!configured) throw Object.assign(new Error('IONBIT_API_KEY belum diisi di .env server'), { status: 400 });
+
+  const existingRow = await get('SELECT last_cursor, updated_at FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE_TARGETS]);
+  const cached = readCachedTargetsRow(existingRow);
+  const ageMs = cached?.fetchedAt ? Date.now() - Date.parse(cached.fetchedAt) : Infinity;
+  if (!force && cached && Number.isFinite(ageMs) && ageMs < TARGETS_TTL_MS) {
+    return cached;
+  }
+
+  const expected = listExpectedMonths(MIN_DATA_YM);
+  const curYm = currentYmWib();
+  const months = { ...(cached?.months ?? {}) };
+  const queue = expected.filter((ym) => force || ym === curYm || typeof months[ym] !== 'number');
+
+  const workerCount = Math.min(3, Math.max(1, queue.length));
+  let idx = 0;
+  async function worker() {
+    while (idx < queue.length) {
+      const ym = queue[idx++];
+      const { start_date, end_date } = monthDateRange(ym);
+      try {
+        const body = await ionbitGet('/transactions', {
+          include_type_6: '1',
+          range_date: 'custom',
+          start_date,
+          end_date,
+          per_page: 1,
+          page: 1,
+        });
+        const total = Number(body?.meta?.total ?? body?.pagination?.total ?? 0);
+        if (Number.isFinite(total) && total >= 0) months[ym] = total;
+      } catch {
+        // Keep previous cached count (if any) rather than failing the whole refresh.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  const total = expected.reduce((sum, ym) => sum + (typeof months[ym] === 'number' ? months[ym] : 0), 0);
+  const now = nowIso();
+  const payload = { fetchedAt: now, minYm: MIN_DATA_YM, total, months };
+  await run(
+    `INSERT INTO sync_state (source, resource, last_cursor, last_status, last_count, total_synced, updated_at)
+     VALUES (?, ?, ?, 'ok', ?, ?, ?)
+     ON CONFLICT (source, resource) DO UPDATE SET
+       last_cursor = excluded.last_cursor,
+       last_status = 'ok',
+       last_count = excluded.last_count,
+       total_synced = excluded.total_synced,
+       updated_at = excluded.updated_at`,
+    [SOURCE, RESOURCE_TARGETS, JSON.stringify(payload), expected.length, total, now],
+  );
+  return payload;
+}
+
+function snapshotAutoBackfill() {
+  return {
+    active: autoBackfill.active,
+    stopping: autoBackfill.stopping,
+    mode: autoBackfill.mode,
+    currentYm: autoBackfill.currentYm,
+    monthsDone: autoBackfill.monthsDone,
+    batchesDone: autoBackfill.batchesDone,
+    totalRowsSession: autoBackfill.totalRowsSession,
+    totalNewSession: autoBackfill.totalNewSession,
+    totalExistingSession: autoBackfill.totalExistingSession,
+    consecutiveErrors: autoBackfill.consecutiveErrors,
+    lastError: autoBackfill.lastError,
+    restingMs: autoBackfill.active && autoBackfill.restingUntilMs ? Math.max(0, autoBackfill.restingUntilMs - Date.now()) : 0,
+    maxPages: autoBackfill.maxPages,
+    delayMs: autoBackfill.delayMs,
+    restMs: autoBackfill.restMs,
+    rangeKey: autoBackfill.rangeKey,
+    outletIds: autoBackfill.outletIds,
+  };
+}
 
 /** Checks optional WIB hour window spec like "22-06" or "00-07". Empty = always allowed. */
 export function isWithinHoursWib(spec, now = new Date()) {
@@ -133,6 +348,7 @@ export function getIonbitTxProgress() {
   return {
     running,
     cancelRequested,
+    autoBackfill: snapshotAutoBackfill(),
     progress: liveProgress
       ? {
           ...liveProgress,
@@ -148,6 +364,213 @@ export function requestIonbitTxStop() {
   cancelRequested = true;
   if (liveProgress) liveProgress = { ...liveProgress, cancelRequested: true };
   return { running: true, cancelRequested: true };
+}
+
+function clearAutoBackfillTimer() {
+  if (autoBackfill.timer) {
+    clearTimeout(autoBackfill.timer);
+    autoBackfill.timer = null;
+  }
+  autoBackfill.restingUntilMs = null;
+}
+
+function scheduleNextAutoBackfillBatch(delayMs) {
+  clearAutoBackfillTimer();
+  if (!autoBackfill.active || autoBackfill.stopping) return;
+  autoBackfill.restingUntilMs = Date.now() + delayMs;
+  autoBackfill.timer = setTimeout(() => {
+    autoBackfill.timer = null;
+    autoBackfill.restingUntilMs = null;
+    runAutoBackfillTick().catch(() => {});
+  }, delayMs);
+  autoBackfill.timer.unref?.();
+}
+
+async function pickNextIncompleteMonth(excludeSet = new Set()) {
+  const [targetsRow, { map }] = await Promise.all([
+    get('SELECT last_cursor, updated_at FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE_TARGETS]),
+    getMonthCountsMap(),
+  ]);
+  const targets = readCachedTargetsRow(targetsRow);
+  const merged = buildMergedMonths(map, targets);
+  return merged.find((m) => m.ym >= MIN_DATA_YM && m.status !== 'full' && !excludeSet.has(m.ym))?.ym ?? null;
+}
+
+async function runAutoBackfillTick() {
+  if (!autoBackfill.active || autoBackfill.stopping) {
+    autoBackfill.active = false;
+    autoBackfill.stopping = false;
+    return;
+  }
+  if (running) {
+    scheduleNextAutoBackfillBatch(3_000);
+    return;
+  }
+  try {
+    const out = await syncIonbitTransactions(
+      { mode: 'backfill', ...autoBackfill.filter, maxPages: autoBackfill.maxPages },
+      { delayMs: autoBackfill.delayMs },
+    );
+    autoBackfill.batchesDone++;
+    autoBackfill.totalRowsSession += out.totalFetched ?? 0;
+    autoBackfill.totalNewSession += out.totalNew ?? 0;
+    autoBackfill.totalExistingSession += out.totalExisting ?? 0;
+    autoBackfill.consecutiveErrors = 0;
+    autoBackfill.lastError = null;
+    autoBackfill.rangeKey = out.rangeKey ?? autoBackfill.rangeKey;
+    if (out.cancelled || autoBackfill.stopping) {
+      autoBackfill.active = false;
+      autoBackfill.stopping = false;
+      clearAutoBackfillTimer();
+      return;
+    }
+    if (!out.hasMore) {
+      if (autoBackfill.mode === 'smart') {
+        if (autoBackfill.currentYm) autoBackfill.completedYms.add(autoBackfill.currentYm);
+        autoBackfill.monthsDone++;
+        const nextYm = await pickNextIncompleteMonth(autoBackfill.completedYms);
+        if (!nextYm) {
+          autoBackfill.active = false;
+          autoBackfill.stopping = false;
+          autoBackfill.currentYm = null;
+          clearAutoBackfillTimer();
+          return;
+        }
+        const { start_date, end_date } = monthDateRange(nextYm);
+        autoBackfill.currentYm = nextYm;
+        autoBackfill.rangeKey = `${start_date}..${end_date}`;
+        autoBackfill.filter = { range_date: 'custom', start_date, end_date };
+        scheduleNextAutoBackfillBatch(Math.min(3_000, autoBackfill.restMs));
+        return;
+      }
+      if (autoBackfill.mode === 'month') autoBackfill.monthsDone++;
+      autoBackfill.active = false;
+      autoBackfill.stopping = false;
+      clearAutoBackfillTimer();
+      return;
+    }
+    scheduleNextAutoBackfillBatch(autoBackfill.restMs);
+  } catch (err) {
+    autoBackfill.consecutiveErrors++;
+    autoBackfill.lastError = String(err?.message ?? err).slice(0, 300);
+    if (autoBackfill.stopping || autoBackfill.consecutiveErrors >= 3) {
+      autoBackfill.active = false;
+      autoBackfill.stopping = false;
+      clearAutoBackfillTimer();
+      return;
+    }
+    const backoffMs = Math.min(60_000, autoBackfill.restMs * autoBackfill.consecutiveErrors);
+    scheduleNextAutoBackfillBatch(backoffMs);
+  }
+}
+
+/**
+ * Starts a gentle, self-paced background backfill loop.
+ * Modes:
+ *  - `{ mode: 'smart' }`: automatically picks & fills incomplete months from newest down to 2024-07, skipping full months!
+ *  - `{ ym: '2026-09' }`: pulls just that single month cleanly.
+ *  - default / `{ useForm: true }`: resumes saved `transactions_backfill` cursor or uses explicit filter.
+ */
+export async function startAutoBackfill(input = {}) {
+  const { configured } = getIonbitConfig();
+  if (!configured) throw Object.assign(new Error('IONBIT_API_KEY belum diisi di .env server'), { status: 400 });
+  if (autoBackfill.active) return snapshotAutoBackfill();
+
+  const savedRaw = await ensureBackfillCursorMigrated();
+  const saved = parseSavedCursor(savedRaw);
+  let mode = 'manual';
+  let currentYm = null;
+  let filter = { range_date: 'all_time' };
+  let rangeKey = 'all_time';
+  let outletIds = '';
+
+  if (typeof input.ym === 'string' && /^\d{4}-\d{2}$/.test(input.ym.trim())) {
+    mode = 'month';
+    currentYm = input.ym.trim();
+    const { start_date, end_date } = monthDateRange(currentYm);
+    filter = { range_date: 'custom', start_date, end_date, ...(input.restart ? { restart: true } : {}) };
+    rangeKey = `${start_date}..${end_date}`;
+  } else if (input.mode === 'smart') {
+    mode = 'smart';
+    // Try refreshing cached Ionbit targets quietly so smart mode knows exact holes before picking a month.
+    try { await fetchIonbitMonthlyTargets({ force: false }); } catch { /* fall back to local counts */ }
+    // Resume saved single-month cursor first if it matches an incomplete month.
+    const completed = new Set();
+    let targetYm = null;
+    if (saved?.rangeKey && /^\d{4}-\d{2}-01\.\.\d{4}-\d{2}-\d{2}$/.test(saved.rangeKey)) {
+      const savedYm = saved.rangeKey.slice(0, 7);
+      const { map } = await getMonthCountsMap();
+      const targetsRow = await get('SELECT last_cursor, updated_at FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE_TARGETS]);
+      const targets = readCachedTargetsRow(targetsRow);
+      const merged = buildMergedMonths(map, targets);
+      const found = merged.find((m) => m.ym === savedYm);
+      if (found && found.status !== 'full') targetYm = savedYm;
+    }
+    if (!targetYm) targetYm = await pickNextIncompleteMonth(completed);
+    if (!targetYm) {
+      return { ...snapshotAutoBackfill(), active: false, alreadyComplete: true, mode: 'smart' };
+    }
+    currentYm = targetYm;
+    const { start_date, end_date } = monthDateRange(targetYm);
+    filter = { range_date: 'custom', start_date, end_date };
+    rangeKey = `${start_date}..${end_date}`;
+  } else if (input.useForm) {
+    filter = {
+      range_date: input.range_date || 'all_time',
+      ...(input.start_date ? { start_date: input.start_date } : {}),
+      ...(input.end_date ? { end_date: input.end_date } : {}),
+      ...(input.outlet_ids ? { outlet_ids: input.outlet_ids } : {}),
+    };
+    rangeKey = filter.start_date && filter.end_date ? `${filter.start_date}..${filter.end_date}` : filter.range_date;
+    outletIds = String(input.outlet_ids ?? '').trim();
+  } else if (saved?.filterKey) {
+    try {
+      const fk = JSON.parse(saved.filterKey);
+      const rk = String(fk.rangeKey || 'all_time');
+      if (rk.includes('..')) {
+        const [start_date, end_date] = rk.split('..');
+        filter = { range_date: 'custom', start_date, end_date };
+      } else {
+        filter = { range_date: rk };
+      }
+      if (fk.outlet_ids) filter.outlet_ids = fk.outlet_ids;
+      if (fk.transaction_type_ids) filter.transaction_type_ids = fk.transaction_type_ids;
+      rangeKey = rk;
+      outletIds = String(fk.outlet_ids ?? '');
+    } catch { /* fall back to all_time */ }
+  }
+
+  autoBackfill.active = true;
+  autoBackfill.stopping = false;
+  autoBackfill.mode = mode;
+  autoBackfill.currentYm = currentYm;
+  autoBackfill.monthsDone = 0;
+  autoBackfill.completedYms = new Set();
+  autoBackfill.batchesDone = 0;
+  autoBackfill.totalRowsSession = 0;
+  autoBackfill.totalNewSession = 0;
+  autoBackfill.totalExistingSession = 0;
+  autoBackfill.consecutiveErrors = 0;
+  autoBackfill.lastError = null;
+  autoBackfill.maxPages = Math.min(Math.max(parseInt(input.maxPages ?? '50', 10) || 50, 1), 100);
+  autoBackfill.delayMs = Math.min(Math.max(parseInt(input.delayMs ?? '250', 10) || 250, 150), 5_000);
+  autoBackfill.restMs = Math.min(Math.max(parseInt(input.restMs ?? '10000', 10) || 10_000, 1_000), 120_000);
+  autoBackfill.rangeKey = rangeKey;
+  autoBackfill.outletIds = outletIds;
+  autoBackfill.filter = filter;
+
+  // Kick off immediately in background without blocking the HTTP response.
+  setImmediate(() => { runAutoBackfillTick().catch(() => {}); });
+  return snapshotAutoBackfill();
+}
+
+/** Stops the paced background backfill loop gracefully, preserving the exact saved cursor. */
+export function stopAutoBackfill() {
+  clearAutoBackfillTimer();
+  autoBackfill.stopping = true;
+  autoBackfill.active = false;
+  if (running) requestIonbitTxStop();
+  return snapshotAutoBackfill();
 }
 
 function maskPhone(raw) {
@@ -244,10 +667,19 @@ function parseSavedCursor(raw) {
 export async function getIonbitTxStatus() {
   const { configured, baseUrl } = getIonbitConfig();
   await ensureBackfillCursorMigrated();
-  const [stateAuto, stateBackfill] = await Promise.all([
+  const [stateAuto, stateBackfill, stateTargets, cov, monthCounts] = await Promise.all([
     get('SELECT * FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE]),
     get('SELECT * FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE_BACKFILL]),
+    get('SELECT last_cursor, updated_at FROM sync_state WHERE source = ? AND resource = ?', [SOURCE, RESOURCE_TARGETS]),
+    get(`SELECT MIN(date) FILTER (WHERE date >= '2020-01-01') AS min_date,
+                MAX(date) FILTER (WHERE date <= '2030-12-31') AS max_date,
+                COUNT(DISTINCT date) AS days_count
+         FROM ionbit_transaction_meta WHERE date IS NOT NULL AND date <> ''`),
+    getMonthCountsMap(),
   ]);
+  const targets = readCachedTargetsRow(stateTargets);
+  const byMonth = monthCounts.rows;
+  const mergedMonths = buildMergedMonths(monthCounts.map, targets);
   const state = stateBackfill ?? stateAuto;
   const totals = await get(
     `SELECT COUNT(*) AS total,
@@ -279,6 +711,7 @@ export async function getIonbitTxStatus() {
     syncHours,
     running,
     cancelRequested,
+    autoBackfill: snapshotAutoBackfill(),
     status: state?.last_status ?? 'never',
     lastCount: state?.last_count ?? 0,
     totalSynced: Number(totals?.total ?? 0),
@@ -287,6 +720,16 @@ export async function getIonbitTxStatus() {
     lastFinishedAt: state?.last_finished_at ?? null,
     lastError: state?.last_error ?? null,
     cursor: parseSavedCursor(stateBackfill?.last_cursor),
+    coverage: {
+      minDate: cov?.min_date ?? null,
+      maxDate: cov?.max_date ?? null,
+      daysCount: Number(cov?.days_count ?? 0),
+      minYm: MIN_DATA_YM,
+      targetsFetchedAt: targets?.fetchedAt ?? null,
+      remoteTotal: targets?.total ?? null,
+      byMonth: byMonth.map((r) => ({ ym: r.ym, count: Number(r.count), minDate: r.min_date, maxDate: r.max_date })),
+      months: mergedMonths,
+    },
     autoSync: {
       status: stateAuto?.last_status ?? 'never',
       lastCount: stateAuto?.last_count ?? 0,
@@ -403,6 +846,8 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
 
     let pagesFetched = 0;
     let totalFetched = 0;
+    let totalNew = 0;
+    let totalExisting = 0;
     let lastPage = startPage;
     let currentPage = startPage;
     let hasMore = false;
@@ -435,6 +880,13 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
       const rows = [...dedup.values()];
       totalFetched += rows.length;
       if (rows.length) {
+        const { n: existed } = await get(
+          'SELECT COUNT(*) AS n FROM ionbit_transaction_meta WHERE id = ANY(?)',
+          [rows.map((r) => r.id)],
+        );
+        const existedCount = Number(existed ?? 0);
+        totalExisting += existedCount;
+        totalNew += Math.max(0, rows.length - existedCount);
         await transaction(() => bulkInsert('ionbit_transaction_meta', UPSERT_TYPES, rows, UPSERT_SUFFIX));
       }
 
@@ -450,6 +902,8 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
         pagesDone: pagesFetched,
         pagesTarget: batchTarget,
         rowsFetched: totalFetched,
+        rowsNew: totalNew,
+        rowsExisting: totalExisting,
         remoteTotal,
         elapsedMs,
         avgMsPerPage,
@@ -488,6 +942,8 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
       pagesDone: pagesFetched,
       pagesTarget: Math.max(pagesFetched, 1),
       rowsFetched: totalFetched,
+      rowsNew: totalNew,
+      rowsExisting: totalExisting,
       remoteTotal,
       elapsedMs: totalElapsedMs,
       etaMs: 0,
@@ -520,6 +976,8 @@ export async function syncIonbitTransactions(input = {}, opts = {}) {
       lastPage,
       pagesFetched,
       totalFetched,
+      totalNew,
+      totalExisting,
       hasMore,
       cancelled,
       nextPage: hasMore ? nextPage : null,
@@ -570,12 +1028,15 @@ export function startIonbitTxScheduler() {
   let stopped = false;
 
   const timer = setInterval(async () => {
-    if (stopped || running) return;
+    if (stopped || running || autoBackfill.active) return;
     if (hoursSpec && !isWithinHoursWib(hoursSpec)) return;
     try { await syncIonbitTransactions({ mode: 'auto', range_date: rangeDate, maxPages, restart: true }, { delayMs }); }
     catch (err) { console.error('[ionbit-tx] scheduled sync failed:', err.message); }
   }, intervalMs);
   timer.unref();
+  if (process.env.IONBIT_TX_BACKFILL_AUTO === '1') {
+    startAutoBackfill().catch((err) => console.error('[ionbit-tx] auto-backfill start failed:', err.message));
+  }
   console.log(`[ionbit-tx] auto-sync scheduler active (range=${rangeDate}, interval=${intervalMs}ms, maxPages=${maxPages}, hours=${hoursSpec || '24h'})`);
-  return () => { stopped = true; clearInterval(timer); };
+  return () => { stopped = true; clearInterval(timer); stopAutoBackfill(); };
 }

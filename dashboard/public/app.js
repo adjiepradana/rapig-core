@@ -615,7 +615,23 @@ function stopItxPolling() {
   }
 }
 
-function renderItxProgress(prog, isRunning) {
+const MONTH_SHORT_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const MONTH_LONG_ID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+
+function fmtMonthLabel(ym, long = false) {
+  if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym ?? '';
+  const [y, m] = ym.split('-').map(Number);
+  const name = (long ? MONTH_LONG_ID : MONTH_SHORT_ID)[m - 1] ?? ym;
+  return long ? `${name} ${y}` : name;
+}
+
+function rangeToYm(rangeKey) {
+  if (!rangeKey) return null;
+  const m = /^(\d{4}-\d{2})-01\.\.\1-\d{2}$/.exec(String(rangeKey));
+  return m ? m[1] : null;
+}
+
+function renderItxProgress(prog, isRunning, ab = null) {
   const wrap = $('#itx-progress-wrap');
   const bar = $('#itx-progress-bar');
   const label = $('#itx-progress-label');
@@ -630,26 +646,33 @@ function renderItxProgress(prog, isRunning) {
   }
   wrap.hidden = false;
   wrap.classList.remove('is-done', 'is-error');
+  const activeYm = ab?.currentYm || rangeToYm(prog?.rangeKey);
+  const monthPrefix = activeYm ? `${fmtMonthLabel(activeYm, true)}` : (prog?.rangeKey && prog.rangeKey !== 'all_time' ? prog.rangeKey : 'Semua waktu');
 
   if (isRunning || prog?.state === 'running') {
     const done = prog?.pagesDone ?? 0;
     const target = prog?.pagesTarget ?? 0;
     if (done > 0 && target > 0) {
-      bar.value = prog.percent ?? Math.min(100, Math.round((done / target) * 100));
-      const allPage = prog.lastPage ? ` (hal. ${fmtNum(prog.currentPage)}/${fmtNum(prog.lastPage)} total)` : '';
-      label.textContent = `Menarik halaman ${fmtNum(done)}/${fmtNum(target)}${allPage} · ${fmtNum(prog.rowsFetched ?? 0)} baris · ${bar.value}%`;
-      const etaTxt = prog.etaMs !== null ? `~${fmtDuration(prog.etaMs)}` : 'menghitung…';
-      eta.textContent = `Berjalan: ${fmtDuration(prog.elapsedMs)} · Sisa batch: ${etaTxt}`;
-      const speedTxt = prog.avgMsPerPage ? `Kecepatan: ${(prog.avgMsPerPage / 1000).toFixed(1)} dtk/hal.` : '';
-      const allEtaTxt = prog.totalEtaMs && prog.totalEtaMs > (prog.etaMs ?? 0)
-        ? ` · Estimasi selesai seluruh rentang (${fmtNum(prog.remoteTotal ?? '?')} baris): ~${fmtDuration(prog.totalEtaMs)}`
+      const monthPct = prog.lastPage ? Math.min(100, Math.round((prog.currentPage / prog.lastPage) * 100)) : (prog.percent ?? 0);
+      bar.value = activeYm && prog.lastPage ? monthPct : (prog.percent ?? Math.min(100, Math.round((done / target) * 100)));
+      const hasBreakdown = typeof prog.rowsNew === 'number' && typeof prog.rowsExisting === 'number';
+      const rowTxt = hasBreakdown
+        ? `+${fmtNum(prog.rowsNew)} data baru${prog.rowsExisting > 0 ? ` (${fmtNum(prog.rowsExisting)} sudah ada)` : ''}`
+        : `${fmtNum(prog.rowsFetched ?? 0)} baris`;
+      const totalInfo = prog.remoteTotal ? ` · ${fmtNum(Math.min((prog.currentPage ?? 0) * 100, prog.remoteTotal))} / ${fmtNum(prog.remoteTotal)} (${bar.value}%)` : ` · ${bar.value}%`;
+      label.textContent = `Sedang mengisi ${monthPrefix}${totalInfo}`;
+      const etaTxt = prog.totalEtaMs && activeYm ? `Sisa bulan ini ~${fmtDuration(prog.totalEtaMs)}` : (prog.etaMs !== null ? `Sisa batch ~${fmtDuration(prog.etaMs)}` : 'menghitung…');
+      eta.textContent = `${etaTxt}`;
+      const autoNote = ab?.active && ab.mode === 'smart' ? ' · Bulan yang sudah penuh otomatis dilewati' : '';
+      const overlapNote = hasBreakdown && prog.rowsNew === 0 && prog.rowsExisting > 0
+        ? ' · Melewati data yang sudah tersimpan (aman, tidak duplikat)'
         : '';
-      meta.textContent = `${speedTxt}${allEtaTxt}`;
+      meta.textContent = `${rowTxt} · Berjalan ${fmtDuration(prog.elapsedMs)}${autoNote}${overlapNote}`;
     } else {
       bar.removeAttribute('value'); // indeterminate until page 1 finishes
-      label.textContent = 'Menghubungi Ionbit & mengambil halaman pertama…';
-      eta.textContent = `Berjalan: ${fmtDuration(prog?.elapsedMs ?? 0)} · Estimasi dihitung setelah hal. 1`;
-      meta.textContent = target ? `Target batch: maks ${fmtNum(target)} halaman (100 baris/hal., jeda 300 ms agar ringan di server).` : '';
+      label.textContent = `Menghubungi Ionbit untuk ${monthPrefix}…`;
+      eta.textContent = `Berjalan ${fmtDuration(prog?.elapsedMs ?? 0)}`;
+      meta.textContent = 'Mengambil halaman pertama, estimasi waktu muncul sebentar lagi.';
     }
     return;
   }
@@ -657,36 +680,55 @@ function renderItxProgress(prog, isRunning) {
   if (prog?.state === 'done') {
     wrap.classList.add('is-done');
     bar.value = 100;
+    const rowSummary = typeof prog.rowsNew === 'number'
+      ? `+${fmtNum(prog.rowsNew)} data baru${prog.rowsExisting ? ` (${fmtNum(prog.rowsExisting)} sudah ada)` : ''}`
+      : `${fmtNum(prog.rowsFetched)} baris`;
     label.textContent = prog.hasMore
-      ? `Batch selesai: ${fmtNum(prog.rowsFetched)} baris (${fmtNum(prog.pagesDone)} hal.) — lanjut hal. ${fmtNum((prog.currentPage ?? 0) + 1)}/${fmtNum(prog.lastPage ?? '?')}`
-      : `Sync selesai: ${fmtNum(prog.rowsFetched)} baris (${fmtNum(prog.pagesDone)} hal.)`;
+      ? `${monthPrefix} sebagian selesai · ${rowSummary}`
+      : `${monthPrefix} selesai ditarik · ${rowSummary}`;
     eta.textContent = `Durasi: ${fmtDuration(prog.elapsedMs)}`;
-    meta.textContent = prog.hasMore && prog.totalEtaMs
-      ? `Sisa seluruh rentang diperkirakan ~${fmtDuration(prog.totalEtaMs)}. Klik "Sync batch" lagi untuk melanjutkan.`
-      : 'Seluruh halaman untuk rentang ini sudah tersinkron.';
+    meta.textContent = prog.hasMore
+      ? 'Klik "Lanjutkan otomatis" untuk melanjutkan sampai tuntas.'
+      : 'Semua data pada bulan/rentang tersebut sudah tersimpan di DB.';
     return;
   }
 
   if (prog?.state === 'stopped') {
     wrap.classList.add('is-done');
     bar.value = prog.percent ?? 0;
-    label.textContent = prog.hasMore
-      ? `Batch dihentikan aman: ${fmtNum(prog.rowsFetched)} baris (${fmtNum(prog.pagesDone)} hal.) — lanjut hal. ${fmtNum((prog.currentPage ?? 0) + 1)}/${fmtNum(prog.lastPage ?? '?')}`
-      : `Batch dihentikan: ${fmtNum(prog.rowsFetched)} baris (${fmtNum(prog.pagesDone)} hal.)`;
+    label.textContent = `Dihentikan aman · ${monthPrefix} (${fmtNum(prog.rowsNew ?? prog.rowsFetched ?? 0)} data baru)`;
     eta.textContent = `Durasi: ${fmtDuration(prog.elapsedMs)}`;
-    meta.textContent = 'Cursor tersimpan rapi. Klik "Sync batch" lagi kapan saja untuk melanjutkan.';
+    meta.textContent = 'Progres tersimpan. Klik "Lanjutkan otomatis" atau klik bulan mana saja untuk melanjutkan.';
     return;
   }
 
   if (prog?.state === 'error') {
     wrap.classList.add('is-error');
     bar.value = prog.percent ?? 0;
-    label.textContent = 'Sinkronisasi gagal';
+    label.textContent = `Gagal menarik ${monthPrefix}`;
     eta.textContent = `Berhenti setelah ${fmtDuration(prog.elapsedMs)}`;
     meta.textContent = prog.error ?? 'Terjadi kesalahan saat menarik data dari Ionbit.';
   }
 }
 
+function syncAutoBackfillBtn(ab, configured, isStopping = false) {
+  const autoBtn = $('#itx-auto-btn');
+  if (!autoBtn) return;
+  if (ab?.active) {
+    autoBtn.className = 'btn danger';
+    autoBtn.textContent = isStopping ? 'Menghentikan…' : 'Hentikan';
+    autoBtn.disabled = Boolean(isStopping);
+  } else {
+    autoBtn.className = 'btn primary';
+    autoBtn.textContent = 'Lanjutkan otomatis';
+    autoBtn.disabled = configured === false || Boolean(isStopping);
+  }
+}
+
+let itxWasRunning = false;
+let itxLastRefreshPage = 0;
+let itxCurrentRunning = false;
+let itxActiveYm = null;
 function startItxPolling() {
   if (itxState.pollTimer) return;
   itxState.pollTimer = setInterval(async () => {
@@ -697,14 +739,44 @@ function startItxPolling() {
     }
     try {
       const st = await api('GET', '/api/ionbit-tx/progress');
-      renderItxProgress(st.progress, st.running);
+      const ab = st.autoBackfill;
+      itxCurrentRunning = Boolean(st.running || ab?.active);
+      itxActiveYm = ab?.active ? ab.currentYm : (st.running ? rangeToYm(st.progress?.rangeKey) : null);
+      syncAutoBackfillBtn(ab, true, st.running && st.cancelRequested);
+      if (ab?.active && !st.running && ab.restingMs > 0) {
+        const wrap = $('#itx-progress-wrap');
+        const bar = $('#itx-progress-bar');
+        wrap.hidden = false;
+        wrap.classList.remove('is-done', 'is-error');
+        bar.value = 100;
+        const targetLabel = ab.currentYm ? fmtMonthLabel(ab.currentYm, true) : (ab.rangeKey ?? 'berikutnya');
+        $('#itx-progress-label').textContent = `Istirahat sebentar sebelum lanjut ke ${targetLabel}`;
+        $('#itx-progress-eta').textContent = `${fmtDuration(ab.restingMs)} lagi`;
+        const newTxt = `+${fmtNum(ab.totalNewSession ?? ab.totalRowsSession ?? 0)} data baru`;
+        $('#itx-progress-meta').textContent = `Sesi ini: ${newTxt} · ${fmtNum(ab.monthsDone ?? 0)} bulan selesai${ab.lastError ? ` · Gangguan terakhir: ${ab.lastError}` : ''}`;
+      } else {
+        renderItxProgress(st.progress, st.running, ab);
+      }
       const stopBtn = $('#itx-stop-btn');
       if (stopBtn) {
-        stopBtn.hidden = !st.running;
+        stopBtn.hidden = !st.running || Boolean(ab?.active);
         stopBtn.disabled = Boolean(st.cancelRequested);
         stopBtn.textContent = st.cancelRequested ? 'Menghentikan…' : 'Hentikan batch';
       }
-      if (!st.running) {
+      const syncBtn = $('#itx-sync-btn');
+      if (syncBtn) syncBtn.disabled = st.running || Boolean(ab?.active);
+      // Refresh KPIs & month grid every 10 pages mid-batch and once when a batch finishes.
+      const done = st.progress?.pagesDone ?? 0;
+      if (st.running && done >= itxLastRefreshPage + 10) {
+        itxLastRefreshPage = done;
+        loadIonbitTx().catch(fail);
+      }
+      if (itxWasRunning && !st.running) {
+        itxLastRefreshPage = 0;
+        loadIonbitTx().catch(fail);
+      }
+      itxWasRunning = Boolean(st.running);
+      if (!st.running && !ab?.active) {
         stopItxPolling();
         loadIonbitTx().catch(fail);
       }
@@ -718,30 +790,54 @@ async function loadIonbitTx() {
     api('GET', `/api/data/transactions/ionbit?${qs({ ...itxState.filters, limit: itxState.limit, offset: itxState.offset })}`),
     api('GET', `/api/data/transactions/ionbit/stats?${qs(itxState.filters)}`),
   ]);
-  const cursorTxt = st.cursor?.nextPage
-    ? ` · Lanjut dari hal. ${fmtNum(st.cursor.nextPage)}/${fmtNum(st.cursor.lastPage ?? '?')} (${st.cursor.rangeKey})`
-    : '';
-  const hoursTxt = st.syncHours ? ` (${st.syncHours} WIB)` : ' (24 jam)';
+  const cov = st.coverage;
+  const remoteTotal = cov?.remoteTotal ?? null;
+  const hasTargets = typeof remoteTotal === 'number' && remoteTotal > 0;
+  const overallPct = hasTargets ? Math.min(100, Math.round((st.totalSynced / remoteTotal) * 100)) : null;
+
+  const summaryTxt = hasTargets
+    ? `Terhubung · ${fmtNum(st.totalSynced)} dari ${fmtNum(remoteTotal)} transaksi tersimpan (${overallPct}%)`
+    : `Terhubung · ${fmtNum(st.totalSynced)} transaksi tersimpan`;
   const autoTxt = st.syncEnabled
-    ? ` · Auto-sync: aktif [${st.syncRange ?? 'today'}]${hoursTxt} (${st.autoSync?.status ?? 'never'})`
-    : ' · Auto-sync: manual';
-  const errTxt = st.lastError ? ` · Error: ${st.lastError}` : '';
+    ? ` · Auto-sync harian aktif (${st.syncRange ?? 'today'})`
+    : '';
+  const errTxt = st.lastError && !st.running ? ` · Error terakhir: ${st.lastError}` : '';
   $('#itx-config-info').textContent = st.configured
-    ? `Terkonfigurasi · ${st.baseUrl} · Backfill: ${st.status}${autoTxt}${cursorTxt}${errTxt}`
+    ? `${summaryTxt}${autoTxt}${errTxt}`
     : `IONBIT_API_KEY belum diisi di .env server (${st.baseUrl})`;
-  $('#itx-sync-btn').disabled = !st.configured || st.running;
-  $('#itx-reset-cursor').disabled = !st.cursor || st.running;
+
+  const overallWrap = $('#itx-overall-wrap');
+  if (overallWrap && hasTargets) {
+    overallWrap.hidden = false;
+    $('#itx-overall-label').textContent = `${fmtNum(st.totalSynced)} / ${fmtNum(remoteTotal)} transaksi tersimpan`;
+    $('#itx-overall-pct').textContent = `${overallPct}% selesai`;
+    $('#itx-overall-bar').value = overallPct;
+  } else if (overallWrap) {
+    overallWrap.hidden = true;
+  }
+
+  const checkBtn = $('#itx-check-targets-btn');
+  if (checkBtn) checkBtn.disabled = !st.configured;
+  const syncBtn = $('#itx-sync-btn');
+  if (syncBtn) syncBtn.disabled = !st.configured || st.running || Boolean(st.autoBackfill?.active);
+  const resetBtn = $('#itx-reset-cursor');
+  if (resetBtn) resetBtn.disabled = !st.cursor || st.running || Boolean(st.autoBackfill?.active);
+  syncAutoBackfillBtn(st.autoBackfill, st.configured, st.running && st.cancelRequested);
+  itxWasRunning = Boolean(st.running);
+  itxCurrentRunning = Boolean(st.running || st.autoBackfill?.active);
+  itxActiveYm = st.autoBackfill?.active ? st.autoBackfill.currentYm : (st.running ? rangeToYm(st.progress?.rangeKey) : null);
+
   const stopBtn = $('#itx-stop-btn');
   if (stopBtn) {
-    stopBtn.hidden = !st.running;
+    stopBtn.hidden = !st.running || Boolean(st.autoBackfill?.active);
     stopBtn.disabled = Boolean(st.cancelRequested);
     stopBtn.textContent = st.cancelRequested ? 'Menghentikan…' : 'Hentikan batch';
   }
-  if (st.running) {
-    renderItxProgress(st.progress, true);
+  if (st.running || st.autoBackfill?.active) {
+    if (st.running) renderItxProgress(st.progress, true, st.autoBackfill);
     startItxPolling();
   } else if (st.progress?.state === 'done' || st.progress?.state === 'stopped' || st.progress?.state === 'error') {
-    renderItxProgress(st.progress, false);
+    renderItxProgress(st.progress, false, st.autoBackfill);
   }
   const activeChannel = itxState.filters.channel ?? '';
   const pickChannel = (channel) => () => {
@@ -773,6 +869,90 @@ async function loadIonbitTx() {
   const filterNote = activeChannel ? ` · Platform: ${ITX_CHANNEL_LABEL[activeChannel] ?? activeChannel}` : '';
   const nominalNote = fStats?.total_nominal !== undefined ? ` · Nominal: ${fmtRp(Number(fStats.total_nominal))}` : '';
   $('#itx-total-badge').textContent = `Total: ${fmtNum(list.total)} baris${nominalNote}${filterNote}`;
+
+  const covWrap = $('#itx-coverage');
+  const monthList = cov?.months?.length ? cov.months : (cov?.byMonth ?? []).map((m) => ({
+    ...m, target: null, percent: m.count >= 25000 ? 100 : null, status: m.count >= 25000 ? 'full' : 'partial',
+  }));
+  if (covWrap && monthList.length) {
+    covWrap.hidden = false;
+    const fetchedTxt = cov?.targetsFetchedAt ? ` · Cek Ionbit: ${fmtTime(cov.targetsFetchedAt)}` : ' · Klik "Cek jumlah Ionbit" untuk angka target pasti';
+    $('#itx-coverage-range').textContent = `Tersimpan: ${cov?.minDate ?? '–'} s.d. ${cov?.maxDate ?? '–'}${fetchedTxt}`;
+
+    const byYear = new Map();
+    for (const m of monthList) {
+      const yr = m.ym.slice(0, 4);
+      if (!byYear.has(yr)) byYear.set(yr, []);
+      byYear.get(yr).push(m);
+    }
+    const pullMonth = (m) => async () => {
+      if (!st.configured) return toast('IONBIT_API_KEY belum diisi di .env server.');
+      if (itxCurrentRunning) {
+        return toast(itxActiveYm === m.ym ? `${fmtMonthLabel(m.ym, true)} sedang ditarik…` : 'Hentikan proses yang berjalan dulu sebelum pindah bulan.');
+      }
+      const isFull = m.status === 'full';
+      if (isFull && !confirm(`${fmtMonthLabel(m.ym, true)} sudah penuh (${fmtNum(m.count)}${m.target ? ` / ${fmtNum(m.target)}` : ''}). Tetap cek ulang dari halaman 1?`)) return;
+      try {
+        await api('POST', '/api/ionbit-tx/auto-backfill/start', {
+          ym: m.ym,
+          restart: isFull,
+          maxPages: 50,
+          delayMs: 250,
+          restMs: 10000,
+        });
+        itxLastRefreshPage = 0;
+        itxCurrentRunning = true;
+        itxActiveYm = m.ym;
+        toast(`Mulai menarik ${fmtMonthLabel(m.ym, true)}…`);
+        startItxPolling();
+        await loadIonbitTx();
+      } catch (err) { fail(err); }
+    };
+
+    const STATUS_LABEL = { full: 'Penuh', partial: 'Sebagian', empty: 'Kosong' };
+    $('#itx-coverage-months').replaceChildren(
+      ...[...byYear.entries()].map(([yr, items]) => {
+        const yrCount = items.reduce((s, x) => s + x.count, 0);
+        const yrHasTarget = items.every((x) => typeof x.target === 'number');
+        const yrTarget = yrHasTarget ? items.reduce((s, x) => s + x.target, 0) : null;
+        const yrSummary = yrTarget !== null
+          ? `${fmtNum(yrCount)} / ${fmtNum(yrTarget)} (${yrTarget ? Math.min(100, Math.round((yrCount / yrTarget) * 100)) : 100}%)`
+          : `${fmtNum(yrCount)} tersimpan`;
+        return h('div', { class: 'itx-year-block' },
+          h('div', { class: 'itx-year-head' },
+            h('strong', {}, `Tahun ${yr}`),
+            h('span', { class: 'muted' }, yrSummary),
+          ),
+          h('div', { class: 'month-grid' },
+            ...items.map((m) => {
+              const isAct = itxActiveYm === m.ym && itxCurrentRunning;
+              const cls = `month-card is-${m.status}${isAct ? ' is-active' : ''}`;
+              const badgeTxt = isAct ? 'Aktif' : (STATUS_LABEL[m.status] ?? 'Cek');
+              const countTxt = typeof m.target === 'number'
+                ? `${fmtNum(m.count)} / ${fmtNum(m.target)}`
+                : (m.count > 0 ? fmtNum(m.count) : '0');
+              const pctVal = typeof m.percent === 'number' ? m.percent : (m.status === 'full' ? 100 : (m.count > 0 ? 40 : 0));
+              return h('button', {
+                type: 'button',
+                class: cls,
+                title: `${fmtMonthLabel(m.ym, true)}: ${countTxt}${m.minDate ? ` (${m.minDate} s.d. ${m.maxDate})` : ''} — klik untuk langsung tarik`,
+                onclick: pullMonth(m),
+              },
+                h('div', { class: 'month-card-top' },
+                  h('span', { class: 'month-card-name' }, fmtMonthLabel(m.ym, false)),
+                  h('span', { class: 'month-card-badge' }, badgeTxt),
+                ),
+                h('span', { class: 'month-card-count' }, countTxt),
+                h('progress', { class: 'month-bar', max: '100', value: String(pctVal), 'aria-label': `Progres ${fmtMonthLabel(m.ym, true)}` }),
+              );
+            }),
+          ),
+        );
+      }),
+    );
+  } else if (covWrap) {
+    covWrap.hidden = true;
+  }
   renderTable($('#itx-table'), [
     { label: 'Kode', fmt: (r) => h('button', { class: 'link', onclick: () => openIonbitTxDetail(r.id) }, r.transaction_code ?? `#${r.id}`) },
     { label: 'Tanggal', key: 'date' },
@@ -1929,6 +2109,40 @@ function bindForms() {
   $('#itx-filters').elements.to.addEventListener('change', applyItxFilters);
   $('#itx-filters').elements.include_sensitive.addEventListener('change', applyItxFilters);
   $('#itx-detail-close').addEventListener('click', () => { $('#itx-detail').hidden = true; });
+  $('#itx-check-targets-btn').addEventListener('click', async () => {
+    const btn = $('#itx-check-targets-btn');
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = 'Mengecek…';
+    try {
+      const out = await api('POST', '/api/ionbit-tx/targets/refresh', {});
+      toast(`Target Ionbit diperbarui: total ${fmtNum(out.total)} transaksi (${fmtMonthLabel(out.minYm, true)} s.d. sekarang).`);
+      await loadIonbitTx();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; btn.textContent = prev; }
+  });
+  $('#itx-auto-btn').addEventListener('click', async () => {
+    const btn = $('#itx-auto-btn');
+    const isActive = btn.textContent.includes('Hentikan');
+    btn.disabled = true;
+    try {
+      if (isActive) {
+        await api('POST', '/api/ionbit-tx/auto-backfill/stop', {});
+        toast('Dihentikan aman — progres tersimpan.');
+      } else {
+        const out = await api('POST', '/api/ionbit-tx/auto-backfill/start', { mode: 'smart', maxPages: 50, delayMs: 250, restMs: 10000 });
+        itxLastRefreshPage = 0;
+        if (out.alreadyComplete) {
+          toast('Semua bulan Juli 2024 – sekarang sudah lengkap!');
+        } else {
+          toast(`Mulai mengisi ${out.currentYm ? fmtMonthLabel(out.currentYm, true) : 'bulan belum lengkap'} otomatis (bulan penuh dilewati).`);
+          startItxPolling();
+        }
+      }
+      await loadIonbitTx();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
   $('#itx-reset-cursor').addEventListener('click', async () => {
     if (!confirm('Reset cursor transaksi Ionbit? Sync berikutnya akan mulai ulang dari halaman 1 (aman/upsert).')) return;
     try { await api('POST', '/api/ionbit-tx/reset-cursor', {}); toast('Cursor transaksi Ionbit direset'); await loadIonbitTx(); }

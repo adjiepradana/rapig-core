@@ -17,7 +17,7 @@ import * as lms from './handlers/lmsRepo.js';
 import * as compatV1 from './handlers/compatV1Repo.js';
 import { getSyncStatus, testMoncsConnection, runMoncsSync, resetSyncCursor, listCutoffs, upsertCutoff, deleteCutoff, startMoncsScheduler } from './sync/moncsSync.js';
 import { getLmsStatus, runLmsSync } from './sync/ionbitLmsSync.js';
-import { getIonbitTxStatus, getIonbitTxProgress, requestIonbitTxStop, syncIonbitTransactions, resetIonbitTxCursor, startIonbitTxScheduler } from './sync/ionbitTxSync.js';
+import { getIonbitTxStatus, getIonbitTxProgress, requestIonbitTxStop, startAutoBackfill, stopAutoBackfill, fetchIonbitMonthlyTargets, syncIonbitTransactions, resetIonbitTxCursor, startIonbitTxScheduler } from './sync/ionbitTxSync.js';
 import { previewWebsiteOutlets, syncWebsiteOutlets } from './sync/websiteOutletsSync.js';
 import { getStaffCsStatus, syncCsFromStaffApi, syncCsFromKaryawan, pruneIonbitCs } from './sync/staffCsSync.js';
 import { runImport } from './import/importer.js';
@@ -186,6 +186,16 @@ const server = http.createServer(async (req, res) => {
       }
       if (rest.join('/') === 'ionbit-tx/stop' && req.method === 'POST') {
         return send(res, 200, requestIonbitTxStop(), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-tx/auto-backfill/start' && req.method === 'POST') {
+        const body = await readJson(req);
+        return send(res, 200, await startAutoBackfill(body || {}), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-tx/auto-backfill/stop' && req.method === 'POST') {
+        return send(res, 200, stopAutoBackfill(), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-tx/targets/refresh' && req.method === 'POST') {
+        return send(res, 200, await fetchIonbitMonthlyTargets({ force: true }), startedAt);
       }
       if (rest.join('/') === 'ionbit-tx/sync' && req.method === 'POST') {
         const body = await readJson(req);

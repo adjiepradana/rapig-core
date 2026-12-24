@@ -392,6 +392,22 @@ async function api(req, res, path, query, user) {
       await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_TX_STOP', detail: out });
       return sendJson(res, 200, out);
     }
+    if (b === 'auto-backfill' && c === 'start' && M === 'POST') {
+      const body = await readJson(req, 8192);
+      const out = await clusterFetch('POST', '/internal/ionbit-tx/auto-backfill/start', { body, actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_TX_AUTO_BACKFILL_START', detail: out });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'auto-backfill' && c === 'stop' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/ionbit-tx/auto-backfill/stop', { actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_TX_AUTO_BACKFILL_STOP', detail: out });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'targets' && c === 'refresh' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/ionbit-tx/targets/refresh', { actor: user.sub, timeoutMs: 60_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_TX_TARGETS_REFRESH', detail: { total: out.total, minYm: out.minYm } });
+      return sendJson(res, 200, out);
+    }
     if (b === 'sync' && M === 'POST') {
       const body = await readJson(req, 8192);
       const out = await clusterFetch('POST', '/internal/ionbit-tx/sync', { body, actor: user.sub, timeoutMs: 300_000 });

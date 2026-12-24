@@ -1,6 +1,6 @@
 # Dokumentasi API `rapig-core` (Karyawan, Outlet, Monitoring CS, LMS, Customer Service, Transaksi Ionbit)
 
-Sumber spesifikasi: codebase `rapig-core` branch `main` (skema DB **`v12`**, commit `e00882d`) dan pengecekan endpoint `https://rapig-core.richmee.xyz/`.
+Sumber spesifikasi: codebase `rapig-core` branch `main` (skema DB **`v12`**, commit `512ae35`) dan pengecekan endpoint `https://rapig-core.richmee.xyz/`.
 
 > **Penting — Perbedaan URL Dashboard vs API Gateway**
 >
@@ -253,7 +253,7 @@ Query parameters:
 | `provinsi` | string | Exact match provinsi |
 | `kota` | string | Exact match kota |
 | `kecamatan` | string | Exact match kecamatan |
-| `status_aktif` | `0` \| `1` | Filter status aktif |
+| `status_aktif` | `0` \| `1` | Filter status aktif *(untuk **API key**, default otomatis **`1`** jika tidak dikirim; kirim `0` untuk nonaktif)* |
 | `include_sensitive` | `1` | Khusus JWT `role=admin`: mendekripsi `data_sensitif` |
 | `limit`, `offset` | int | Default `50`, maks `500` |
 
@@ -878,7 +878,7 @@ Endpoint berikut dilayani **Admin Dashboard (`:3000` / lokal `:3001`)** mengguna
 | Kelompok | Method & Path | Keterangan |
 | --- | --- | --- |
 | Staff / CS | `GET /api/staff-cs/status` | Status konfigurasi `STAFF_API_KEY` & sync terakhir |
-| Staff / CS | `POST /api/staff-cs/sync` | Tarik `GET /api/staff` (timeout 90 dtk, proxy 120 dtk) → upsert `karyawan` → cluster 6 role `#cs` + soft-deactivate |
+| Staff / CS | `POST /api/staff-cs/sync` | Tarik `GET /api/staff` (timeout 90 dtk, proxy 120 dtk) → upsert `karyawan` → soft-deactivate NIP yang hilang (guard `>= 80%`) → guard kolom bergeser (`HTTP 502`) → cluster 6 role `#cs` |
 | Staff / CS | `POST /api/staff-cs/sync-local` | Re-cluster `#cs` dari tabel `karyawan` lokal (0 request keluar) |
 | Staff / CS | `POST /api/staff-cs/prune-ionbit` | Hapus baris CS Ionbit lama tanpa NIP dan tanpa `moncs_staff_id` |
 | Transaksi Ionbit | `GET /api/ionbit-tx/status` | Status backfill, auto-sync, cursor, `countByChannel`, `nominalByChannel`, dan `progress` |
