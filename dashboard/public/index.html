@@ -110,6 +110,7 @@
               <p class="muted" id="kr-sync-status">Sumber: <code>api-staff.rajaemas.cloud</code></p>
             </div>
             <div class="actions">
+              <button class="btn" type="button" id="kr-sync-resign">Sync data resign</button>
               <button class="btn primary" type="button" id="kr-sync-api">Sync dari API Staff</button>
             </div>
           </div>
@@ -118,8 +119,10 @@
             <strong id="kr-sync-alert-title">Sinkronisasi gagal</strong>
             <p id="kr-sync-alert-body"></p>
           </div>
-          <p class="muted sync-foot">Menarik data dari <code>GET /api/staff</code> (PII terenkripsi), menonaktifkan NIP yang sudah keluar tanpa menghapus riwayat, lalu memperbarui 6 cluster di tab <strong>Customer Service</strong>.</p>
+          <p class="muted sync-foot" id="kr-resign-note" hidden></p>
+          <p class="muted sync-foot">Menarik data aktif dari <code>GET /api/staff</code> (non-PII + <code>grade</code> &amp; <code>tanggal_berakhir_probation</code>) dan arsip resign dari <code>GET /api/resign</code>, lalu memperbarui 6 cluster di tab <strong>Customer Service</strong>.</p>
         </div>
+        <div id="kr-view-employees">
         <form class="card filters" id="kr-filters">
           <input name="q" placeholder="Cari nama / NIP">
           <input name="divisi" placeholder="Divisi" list="dl-divisi">
@@ -160,6 +163,33 @@
             <div class="actions"><button class="btn primary">Simpan</button></div>
           </form>
         </details>
+        </div>
+        <div id="kr-view-resign" hidden>
+          <form class="card filters" id="krr-filters">
+            <input name="q" placeholder="Cari nama / NIP resign">
+            <input name="jabatan" placeholder="Jabatan">
+            <input name="cabang_toko" placeholder="Penempatan cabang">
+            <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
+            <button class="btn primary">Terapkan</button>
+          </form>
+          <div class="grid-2-1">
+            <div class="card">
+              <div class="row-between"><h3>Arsip Karyawan Resign</h3><span class="muted" id="krr-total-badge">–</span></div>
+              <div class="table-wrap"><table id="krr-table"></table></div>
+              <div class="pager" id="krr-pager"></div>
+            </div>
+            <div class="card">
+              <div class="row-between"><h3>Rekap Resign</h3>
+                <select id="krr-group" aria-label="Kelompokkan rekap resign">
+                  <option value="provinsi">per provinsi</option>
+                  <option value="cabang_toko">per cabang</option>
+                  <option value="jabatan">per jabatan</option>
+                </select>
+              </div>
+              <div id="krr-stats" class="bars"></div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- Transactions -->

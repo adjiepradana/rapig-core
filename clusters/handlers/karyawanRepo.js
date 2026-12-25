@@ -251,6 +251,74 @@ async function remove(id, query, actor) {
   return { data: present(await getRow(id)) };
 }
 
+const RESIGN_GROUPABLE = ['provinsi', 'cabang_toko', 'jabatan'];
+
+function presentResign({ data_sensitif_enc: _unused, ...row }) {
+  return {
+    id: row.id,
+    nip: row.nip,
+    nama: row.nama_lengkap,
+    nama_lengkap: row.nama_lengkap,
+    tanggal_resign: row.tanggal_resign ?? null,
+    alasan_resign: row.alasan_resign ?? null,
+    jabatan: row.jabatan ?? null,
+    tanggal_masuk: row.tanggal_masuk ?? null,
+    masa_kerja: row.masa_kerja ?? null,
+    penempatan_cabang: row.cabang_toko ?? null,
+    cabang_toko: row.cabang_toko ?? null,
+    provinsi: row.provinsi ?? null,
+    tempat_lahir: row.tempat_lahir ?? null,
+    tanggal_lahir: row.tanggal_lahir ?? null,
+    usia: row.usia ?? null,
+    alamat: row.alamat ?? null,
+    no_hp: row.no_hp ?? null,
+    email: row.email ?? null,
+    karyawan_id: row.karyawan_id ?? null,
+    karyawan_status_aktif: row.karyawan_status_aktif ?? null,
+    synced_at: row.synced_at,
+  };
+}
+
+async function listResign(query, actor) {
+  const { where, params } = buildWhere(query, RESIGN_GROUPABLE, { like: ['nama_lengkap', 'nip', 'alasan_resign'], extra: visibleTo(actor) });
+  const { limit, offset } = pagination(query);
+  const { n: total } = await get(`SELECT COUNT(*) AS n FROM karyawan_resign ${where}`, params);
+  const rows = await all(
+    `SELECT r.*, k.status_aktif AS karyawan_status_aktif
+     FROM karyawan_resign r
+     LEFT JOIN karyawan k ON k.id = r.karyawan_id
+     ${where.replace(/(?<!:)\b(nama_lengkap|nip|provinsi|cabang_toko|jabatan|alasan_resign)\b/g, 'r.$1')}
+     ORDER BY lower(r.nama_lengkap), r.id LIMIT :limit OFFSET :offset`,
+    { ...params, limit, offset },
+  );
+  return { data: rows.map(presentResign), total, limit, offset };
+}
+
+async function statsResign(query, actor) {
+  const groupBy = query.get('group_by') || 'provinsi';
+  if (!RESIGN_GROUPABLE.includes(groupBy)) {
+    throw new HttpError(400, 'INVALID_GROUP', `group_by must be one of ${RESIGN_GROUPABLE.join(', ')}`);
+  }
+  const { where, params } = buildWhere(query, RESIGN_GROUPABLE, { like: ['nama_lengkap', 'nip', 'alasan_resign'], extra: visibleTo(actor) });
+  const rows = await all(
+    `SELECT ${orEmpty(groupBy)} AS key, COUNT(*) AS total
+     FROM karyawan_resign ${where} GROUP BY 1 ORDER BY total DESC, key`,
+    params,
+  );
+  return { group_by: groupBy, data: rows };
+}
+
+async function findResign(id, actor) {
+  const row = await get(
+    `SELECT r.*, k.status_aktif AS karyawan_status_aktif
+     FROM karyawan_resign r LEFT JOIN karyawan k ON k.id = r.karyawan_id WHERE r.id = ?`,
+    [id],
+  );
+  if (!row) throw notFound('resign employee');
+  assertBranch(actor, row.cabang_toko);
+  return row;
+}
+
 export async function handle({ method, segments, query, body, actor }) {
   const [resource, idStr] = segments;
   if (resource === 'employees') {
@@ -264,6 +332,12 @@ export async function handle({ method, segments, query, body, actor }) {
       if (method === 'DELETE') return remove(id, query, actor);
     }
     throw new HttpError(405, 'METHOD_NOT_ALLOWED', `${method} not allowed`);
+  }
+  if (resource === 'resign') {
+    if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'resign data is read-only');
+    if (!idStr) return listResign(query, actor);
+    if (idStr === 'stats') return statsResign(query, actor);
+    return { data: presentResign(await findResign(parseId(idStr), actor)) };
   }
   if (resource === 'stats' && method === 'GET') return stats(query, actor);
   throw notFound('route');

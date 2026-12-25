@@ -163,8 +163,8 @@ test('v7 database upgrades cleanly to v8 and grants admin lms scope', async () =
   await run('UPDATE skema SET versi = 7');
   await run("INSERT INTO admin_users (username, password_hash, role, scopes) VALUES ('v7admin', 'x', 'admin', '[\"karyawan\",\"transactions\",\"outlets\",\"customer_services\",\"monitoring_cs\",\"products\"]')");
   await initDb();
-  assert.equal(SCHEMA_VERSION, 12);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 12);
+  assert.equal(SCHEMA_VERSION, 13);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 13);
   const scopes = JSON.parse((await get("SELECT scopes FROM admin_users WHERE username = 'v7admin'")).scopes);
   assert.ok(scopes.includes('lms'));
   const tables = await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('lms_snapshots', 'lms_transactions')");

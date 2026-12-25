@@ -7,7 +7,7 @@ const COLUMNS = {
   divisi: ['divisi', 'departemen', 'department'],
   sub_divisi: ['sub_divisi', 'subdivisi'],
   jabatan: ['jabatan', 'posisi', 'pekerjaan', 'bagian', 'posisi_jabatan'],
-  kategori_jabatan: ['kategori_jabatan'],
+  kategori_jabatan: ['kategori_jabatan', 'grade'],
   cabang_toko: ['cabang_toko', 'cabang', 'toko', 'outlet', 'branch'],
   perusahaan: ['perusahaan', 'company'],
   updated_at: ['updated_at'],
@@ -49,6 +49,7 @@ const COLUMNS = {
   tanggal_masuk: ['tanggal_masuk', 'tgl_masuk', 'join_date'],
   masa_kerja: ['masa_kerja'],
   status_kerja: ['status_kerja', 'employment_status'],
+  tanggal_berakhir_probation: ['tanggal_berakhir_probation', 'probation_end_date'],
   pendidikan_terakhir: ['pendidikan_terakhir', 'pendidikan', 'education'],
   gender: ['gender', 'jenis_kelamin'],
   tempat_lahir: ['tempat_lahir'],
@@ -59,7 +60,7 @@ const COLUMNS = {
 };
 const LOOKUP = new Map(Object.entries(COLUMNS).flatMap(([field, names]) => names.map((n) => [n, field])));
 const SENSITIVE = ['nik', 'alamat', 'no_rekening', 'npwp', 'gaji', 'no_telepon', 'email', 'tempat_lahir', 'tanggal_lahir', 'ptkp'];
-const EMPLOYEE_PROFILE = ['tanggal_masuk', 'masa_kerja', 'status_kerja', 'pendidikan_terakhir', 'gender', 'usia', 'kode_pos'];
+const EMPLOYEE_PROFILE = ['tanggal_masuk', 'masa_kerja', 'status_kerja', 'tanggal_berakhir_probation', 'pendidikan_terakhir', 'gender', 'usia', 'kode_pos'];
 const INACTIVE_WORK_STATUS_RE = /\b(resign|keluar|non[\s_-]?aktif|tidak[\s_-]?aktif|phk|terminate|terminated|berhenti|pensiun)\b/i;
 
 export const key = (s) => String(s).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');

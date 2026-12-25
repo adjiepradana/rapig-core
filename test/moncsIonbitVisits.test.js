@@ -157,8 +157,8 @@ test('v8 database upgrades cleanly to v9 adding moncs_ionbit_visits', async () =
   await run('DROP TABLE moncs_ionbit_visits');
   await run('UPDATE skema SET versi = 8');
   await initDb();
-  assert.equal(SCHEMA_VERSION, 12);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 12);
+  assert.equal(SCHEMA_VERSION, 13);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 13);
   const tables = await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'moncs_ionbit_visits'");
   assert.equal(tables.length, 1);
 });
