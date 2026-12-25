@@ -448,6 +448,11 @@ async function api(req, res, path, query, user) {
       await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'STAFF_CS_SYNC_LOCAL', detail: { totalFrontliner: out.totalFrontliner } });
       return sendJson(res, 200, out);
     }
+    if (b === 'resign' && c === 'sync' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/staff-cs/resign/sync', { actor: user.sub, timeoutMs: 90_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'STAFF_RESIGN_SYNC', detail: { fetched: out.fetched, inserted: out.inserted, updated: out.updated, overlapAktif: out.overlapAktif } });
+      return sendJson(res, 200, out);
+    }
     if (b === 'prune-ionbit' && M === 'POST') {
       const out = await clusterFetch('POST', '/internal/staff-cs/prune-ionbit', { actor: user.sub });
       await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'STAFF_CS_PRUNE_IONBIT', detail: out });

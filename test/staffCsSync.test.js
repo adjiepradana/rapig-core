@@ -19,8 +19,9 @@ for (const k of ['RAPIG_MASTER_KEY', 'RAPIG_JWT_SECRET', 'RAPIG_INTERNAL_TOKEN']
 
 const { get, all, run, initDb, closeDb } = await import('../clusters/dbManager.js');
 const { SCHEMA_VERSION } = await import('../clusters/schema.js');
-const { mapFrontlinerRole, mapStaffCsCluster, syncCsFromStaffApi, syncCsFromKaryawan, pruneIonbitCs } = await import('../clusters/sync/staffCsSync.js');
+const { mapFrontlinerRole, mapStaffCsCluster, syncCsFromStaffApi, syncCsFromKaryawan, syncResignFromStaffApi, getStaffCsStatus, pruneIonbitCs } = await import('../clusters/sync/staffCsSync.js');
 const csRepo = await import('../clusters/handlers/customerServicesRepo.js');
+const karyawanRepo = await import('../clusters/handlers/karyawanRepo.js');
 
 await initDb();
 
@@ -38,13 +39,53 @@ const STAFF_PAYLOAD = {
 };
 
 let currentPayload = STAFF_PAYLOAD;
+let currentResignPayload = {
+  total: 3,
+  data: [
+    {
+      nip: 'EMA.002',
+      nama: 'BUDI KOORD',
+      tanggal_resign: '20 Desember 2026',
+      alasan_resign: 'Pindah domisili',
+      jabatan: 'Koordinator',
+      tanggal_masuk: '1 Januari 2024',
+      masa_kerja: '2Tahun11Bulan',
+      penempatan_cabang: 'Cilegon',
+      provinsi: 'Banten',
+      no_hp: '081234567890',
+      email: 'budi@example.com',
+      alamat: 'Jl. Merdeka 1',
+    },
+    {
+      nip: 'EMA.001',
+      nama: 'A KAMILA APRIANI',
+      tanggal_resign: '22 Desember 2026',
+      alasan_resign: 'Melanjutkan studi',
+      jabatan: 'CS',
+      penempatan_cabang: 'Subang',
+      provinsi: 'Jawa Barat',
+    },
+    {
+      nip: 'EMA.OLD1',
+      nama: 'SITI RESIGN LAMA',
+      tanggal_resign: '28 April 2023',
+      alasan_resign: 'Urusan keluarga',
+      jabatan: 'Staff Marketing dan Pelayanan',
+      penempatan_cabang: 'Tangerang',
+      provinsi: 'Banten',
+      no_hp: '085156337719',
+      email: 'siti@example.com',
+    },
+  ],
+};
 const server = http.createServer((req, res) => {
   if (req.headers['x-api-key'] !== 'staff_cs_test_key') {
     res.writeHead(401, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ error: 'unauthorized' }));
   }
   res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify(currentPayload));
+  const payload = req.url?.startsWith('/api/resign') ? currentResignPayload : currentPayload;
+  res.end(JSON.stringify(payload));
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 process.env.STAFF_API_BASE_URL = `http://127.0.0.1:${server.address().port}`;
@@ -65,6 +106,7 @@ test('mapFrontlinerRole and mapStaffCsCluster map all 6 official clusters', () =
   assert.deepEqual(mapFrontlinerRole('Staff'), { jabatan: 'CS', role: 'cs' });
   assert.deepEqual(mapFrontlinerRole('Koordinator'), { jabatan: 'Koordinator', role: 'koordinator' });
   assert.deepEqual(mapFrontlinerRole('Vice Head'), { jabatan: 'Vice Head', role: 'vice_head' });
+  assert.deepEqual(mapFrontlinerRole('Vice Head Store'), { jabatan: 'Vice Head', role: 'vice_head' });
   assert.deepEqual(mapFrontlinerRole('Head'), { jabatan: 'Head Store', role: 'headstore' });
   assert.equal(mapFrontlinerRole('Manager (MG)'), null);
   assert.deepEqual(mapStaffCsCluster('Admin Finence', 'Staff'), { jabatan: 'Staff', role: 'finance' });
@@ -167,15 +209,76 @@ test('syncCsFromStaffApi upserts karyawan, clusters 6 roles, and preserves legac
   currentPayload = STAFF_PAYLOAD;
 });
 
-test('v11 database upgrades cleanly to v12 adding jabatan, role, and unique nip index', async () => {
+test('syncResignFromStaffApi stores plain fields, links karyawan, and serves read-only resign API', async () => {
+  const callKr = (method, path, query = '', actor = adminActor) =>
+    karyawanRepo.handle({ method, segments: path.split('/').filter(Boolean), query: new URLSearchParams(query), actor });
+
+  const out1 = await syncResignFromStaffApi();
+  assert.equal(out1.fetched, 3);
+  assert.equal(out1.inserted, 3);
+  assert.equal(out1.updated, 0);
+  assert.equal(out1.overlapAktif, 1);    // EMA.001 still active in karyawan
+  assert.equal(out1.overlapNonaktif, 1); // EMA.002 already deactivated -> pruned cleanly from karyawan
+  assert.equal(out1.karyawanPruned, 1);
+  assert.equal(await get("SELECT id FROM karyawan WHERE nip = 'EMA.002'"), undefined);
+
+  // Re-sync is idempotent (0 inserted, 3 updated, 0 pruned).
+  const out2 = await syncResignFromStaffApi();
+  assert.equal(out2.inserted, 0);
+  assert.equal(out2.updated, 3);
+  assert.equal(out2.karyawanPruned, 0);
+
+  // Status summary exposes resign totals & overlap count.
+  const st = await getStaffCsStatus();
+  assert.equal(st.resign.total, 3);
+  assert.equal(st.resign.linkedAktif, 1);
+  assert.equal(st.resign.linkedNonaktif, 0);
+
+  // Resign API is read-only and returns exact plain JSON fields matching /api/resign.
+  await assert.rejects(() => callKr('POST', 'resign', '', adminActor), { status: 405 });
+  const keyList = await callKr('GET', 'resign', 'provinsi=Banten', apiKeyActor);
+  assert.equal(keyList.total, 2);
+  const siti = keyList.data.find((r) => r.nip === 'EMA.OLD1');
+  assert.equal(siti.nama, 'SITI RESIGN LAMA');
+  assert.equal(siti.alasan_resign, 'Urusan keluarga');
+  assert.equal(siti.penempatan_cabang, 'Tangerang');
+  assert.equal(siti.no_hp, '085156337719');
+  assert.equal(siti.email, 'siti@example.com');
+
+  // Branch-bound API key sees only its own branch.
+  const branchActor = { id: 'key:cilegon', type: 'apikey', role: 'branch_app', cabang: 'Cilegon' };
+  const branchList = await callKr('GET', 'resign', '', branchActor);
+  assert.equal(branchList.total, 1);
+  assert.equal(branchList.data[0].nip, 'EMA.002');
+
+  // Search also matches alasan_resign.
+  const reasonSearch = await callKr('GET', 'resign', 'q=keluarga', adminActor);
+  assert.equal(reasonSearch.total, 1);
+  assert.equal(reasonSearch.data[0].nip, 'EMA.OLD1');
+
+  const stats = await callKr('GET', 'resign/stats', 'group_by=provinsi', adminActor);
+  assert.equal(stats.data[0].key, 'Banten');
+  assert.equal(stats.data[0].total, 2);
+
+  // Column-shift guard rejects corrupt resign payloads (HTTP 502).
+  const prevResign = currentResignPayload;
+  currentResignPayload = { total: 1, data: [{ nip: 'EMA.BAD', nama: 'BAD', penempatan_cabang: 'PT Raja Emas Indonesia' }] };
+  await assert.rejects(() => syncResignFromStaffApi(), { status: 502 });
+  currentResignPayload = prevResign;
+});
+
+test('v11 database upgrades cleanly to v13 adding jabatan, role, unique nip index, and karyawan_resign', async () => {
+  await run('DROP TABLE IF EXISTS karyawan_resign');
   await run('DROP INDEX uq_cs_nip');
   await run('DROP INDEX idx_cs_role');
   await run('ALTER TABLE customer_services DROP COLUMN role');
   await run('ALTER TABLE customer_services DROP COLUMN jabatan');
   await run('UPDATE skema SET versi = 11');
   await initDb();
-  assert.equal(SCHEMA_VERSION, 12);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 12);
+  assert.equal(SCHEMA_VERSION, 13);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 13);
   const cols = await all("SELECT column_name FROM information_schema.columns WHERE table_name = 'customer_services' AND column_name IN ('jabatan', 'role')");
   assert.equal(cols.length, 2);
+  const resignTbl = await get("SELECT table_name FROM information_schema.tables WHERE table_name = 'karyawan_resign'");
+  assert.equal(resignTbl.table_name, 'karyawan_resign');
 });

@@ -19,7 +19,7 @@ import { getSyncStatus, testMoncsConnection, runMoncsSync, resetSyncCursor, list
 import { getLmsStatus, runLmsSync } from './sync/ionbitLmsSync.js';
 import { getIonbitTxStatus, getIonbitTxProgress, requestIonbitTxStop, startAutoBackfill, stopAutoBackfill, fetchIonbitMonthlyTargets, syncIonbitTransactions, resetIonbitTxCursor, startIonbitTxScheduler } from './sync/ionbitTxSync.js';
 import { previewWebsiteOutlets, syncWebsiteOutlets } from './sync/websiteOutletsSync.js';
-import { getStaffCsStatus, syncCsFromStaffApi, syncCsFromKaryawan, pruneIonbitCs } from './sync/staffCsSync.js';
+import { getStaffCsStatus, syncCsFromStaffApi, syncCsFromKaryawan, syncResignFromStaffApi, pruneIonbitCs } from './sync/staffCsSync.js';
 import { runImport } from './import/importer.js';
 import { exportData } from './import/exporter.js';
 import { clearData } from './clear.js';
@@ -218,6 +218,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (rest.join('/') === 'staff-cs/sync-local' && req.method === 'POST') {
         return send(res, 200, await syncCsFromKaryawan(), startedAt);
+      }
+      if (rest.join('/') === 'staff-cs/resign/sync' && req.method === 'POST') {
+        return send(res, 200, await syncResignFromStaffApi(), startedAt);
       }
       if (rest.join('/') === 'staff-cs/prune-ionbit' && req.method === 'POST') {
         return send(res, 200, await pruneIonbitCs(), startedAt);
