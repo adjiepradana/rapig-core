@@ -223,8 +223,8 @@ test('v5 database upgrades cleanly to v6', async () => {
   await run('DROP TABLE moncs_queue_calls');
   await run('UPDATE skema SET versi = 5');
   await initDb();
-  assert.equal(SCHEMA_VERSION, 12);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 12);
+  assert.equal(SCHEMA_VERSION, 13);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 13);
   const tables = await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('moncs_visits', 'moncs_queue_calls')");
   assert.equal(tables.length, 2);
 });

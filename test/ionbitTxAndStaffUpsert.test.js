@@ -270,8 +270,8 @@ test('v9 database upgrades cleanly to v10 adding ionbit_transaction_meta and kar
   await run('ALTER TABLE karyawan DROP COLUMN profil_json');
   await run('UPDATE skema SET versi = 9');
   await initDb();
-  assert.equal(SCHEMA_VERSION, 12);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 12);
+  assert.equal(SCHEMA_VERSION, 13);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 13);
   const tables = await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'ionbit_transaction_meta'");
   assert.equal(tables.length, 1);
   const cols = await all("SELECT column_name FROM information_schema.columns WHERE table_name = 'karyawan' AND column_name = 'profil_json'");
