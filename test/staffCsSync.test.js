@@ -155,6 +155,16 @@ test('syncCsFromStaffApi upserts karyawan, clusters 6 roles, and preserves legac
   const apiKeyList = await callCs('GET', '', 'role=headstore', apiKeyActor);
   assert.equal(apiKeyList.total, 0);
 
+  const apiCsList = await callCs('GET', '', 'role=cs', apiKeyActor);
+  assert.equal(apiCsList.total, 1);
+  assert.equal(apiCsList.data[0].divisi, 'Frontliner');
+  assert.equal(apiCsList.data[0].jabatan_karyawan, 'Staff');
+  assert.equal(apiCsList.data[0].cabang_toko, 'Subang');
+
+  const divFilter = await callCs('GET', '', 'divisi=Finance', apiKeyActor);
+  assert.equal(divFilter.total, 1);
+  assert.equal(divFilter.data[0].nip, 'EMA.006');
+
   const adminHead = await callCs('GET', '', 'role=headstore', adminActor);
   assert.equal(adminHead.total, 1);
   assert.equal(adminHead.data[0].jabatan, 'Head Store');

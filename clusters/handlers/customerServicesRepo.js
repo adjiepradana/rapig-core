@@ -90,7 +90,15 @@ export function present(row) {
     outlet_external_id: row.outlet_external_id ?? null,
     outlet_name: row.outlet_name ?? null,
     jabatan: row.jabatan ?? null,
+    jabatan_karyawan: row.kr_jabatan ?? row.jabatan ?? null,
     role: row.role ?? null,
+    divisi: row.kr_divisi ?? null,
+    kategori_jabatan: row.kr_kategori_jabatan ?? null,
+    cabang_toko: row.kr_cabang_toko ?? row.outlet_name ?? null,
+    perusahaan: row.kr_perusahaan ?? null,
+    provinsi: row.kr_provinsi ?? null,
+    kota: row.kr_kota ?? null,
+    kecamatan: row.kr_kecamatan ?? null,
     karyawan_id: row.karyawan_id ?? null,
     crm_created_at: row.crm_created_at ?? null,
     status_aktif: row.status_aktif,
@@ -171,69 +179,113 @@ async function list(query, actor) {
   const clauses = [];
   const params = {};
   if (actor.cabang) {
-    clauses.push('lower(outlet_name) = lower(:actor_cabang)');
+    clauses.push('lower(COALESCE(cs.outlet_name, k.cabang_toko)) = lower(:actor_cabang)');
     params.actor_cabang = actor.cabang;
   }
   if (actor.type === 'apikey') {
-    clauses.push('status_aktif = 1');
+    clauses.push('cs.status_aktif = 1');
   } else {
     const status = query.get('status_aktif');
     if (status === '0' || status === '1') {
-      clauses.push('status_aktif = :status_aktif');
+      clauses.push('cs.status_aktif = :status_aktif');
       params.status_aktif = Number(status);
     }
   }
   const q = (query.get('q') ?? query.get('search') ?? '').trim();
   if (q) {
-    clauses.push("(name ILIKE :q ESCAPE '\\' OR email ILIKE :q ESCAPE '\\' OR nip ILIKE :q ESCAPE '\\' OR outlet_name ILIKE :q ESCAPE '\\')");
+    clauses.push("(cs.name ILIKE :q ESCAPE '\\' OR cs.email ILIKE :q ESCAPE '\\' OR cs.nip ILIKE :q ESCAPE '\\' OR cs.outlet_name ILIKE :q ESCAPE '\\' OR k.cabang_toko ILIKE :q ESCAPE '\\' OR k.jabatan ILIKE :q ESCAPE '\\')");
     params.q = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
   }
   const email = (query.get('email') ?? '').trim();
   if (email) {
-    clauses.push('lower(email) = lower(:email)');
+    clauses.push('lower(cs.email) = lower(:email)');
     params.email = email;
   }
   const role = (query.get('role') ?? '').trim().toLowerCase();
   if (role) {
-    clauses.push('lower(role) = :role');
+    clauses.push('lower(cs.role) = :role');
     params.role = role;
   }
   const jabatan = (query.get('jabatan') ?? '').trim();
   if (jabatan) {
-    clauses.push('lower(jabatan) = lower(:jabatan)');
-    params.jabatan = jabatan;
+    clauses.push("(cs.jabatan ILIKE :jabatan ESCAPE '\\' OR k.jabatan ILIKE :jabatan ESCAPE '\\')");
+    params.jabatan = `%${jabatan.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
   }
-  const cabang = (query.get('cabang') ?? query.get('outlet_name') ?? '').trim();
+  const cabang = (query.get('cabang') ?? query.get('cabang_toko') ?? query.get('outlet_name') ?? '').trim();
   if (cabang) {
-    clauses.push("outlet_name ILIKE :cabang ESCAPE '\\'");
+    clauses.push("(cs.outlet_name ILIKE :cabang ESCAPE '\\' OR k.cabang_toko ILIKE :cabang ESCAPE '\\')");
     params.cabang = `%${cabang.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
+  }
+  for (const [paramKey, col] of [
+    ['divisi', 'k.divisi'],
+    ['kategori_jabatan', 'k.kategori_jabatan'],
+    ['perusahaan', 'k.perusahaan'],
+    ['provinsi', 'k.provinsi'],
+    ['kota', 'k.kota'],
+    ['kecamatan', 'k.kecamatan'],
+  ]) {
+    const val = (query.get(paramKey) ?? '').trim();
+    if (val) {
+      clauses.push(`${col} ILIKE :${paramKey} ESCAPE '\\'`);
+      params[paramKey] = `%${val.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
+    }
   }
   const outletId = (query.get('outlet_id') ?? query.get('outlet_external_id') ?? '').trim();
   if (outletId) {
-    clauses.push('outlet_external_id = :outlet_external_id');
+    clauses.push('cs.outlet_external_id = :outlet_external_id');
     params.outlet_external_id = outletId;
   }
   const hasOutlet = query.get('has_outlet');
   if (hasOutlet === '1' || hasOutlet === 'true') {
-    clauses.push("(outlet_external_id IS NOT NULL OR (outlet_name IS NOT NULL AND outlet_name <> ''))");
+    clauses.push("(cs.outlet_external_id IS NOT NULL OR (cs.outlet_name IS NOT NULL AND cs.outlet_name <> ''))");
   } else if (hasOutlet === '0' || hasOutlet === 'false') {
-    clauses.push("(outlet_external_id IS NULL AND (outlet_name IS NULL OR outlet_name = ''))");
+    clauses.push("(cs.outlet_external_id IS NULL AND (cs.outlet_name IS NULL OR cs.outlet_name = ''))");
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const { limit, offset } = parseListPaging(query);
-  const { n: total } = await get(`SELECT COUNT(*) AS n FROM customer_services ${where}`, params);
+  const { n: total } = await get(
+    `SELECT COUNT(*) AS n FROM customer_services cs LEFT JOIN karyawan k ON k.id = cs.karyawan_id ${where}`,
+    params,
+  );
   const rows = await all(
-    `SELECT * FROM customer_services ${where} ORDER BY lower(name) ASC, id ASC LIMIT :limit OFFSET :offset`,
+    `SELECT cs.*,
+            k.divisi AS kr_divisi,
+            k.jabatan AS kr_jabatan,
+            k.kategori_jabatan AS kr_kategori_jabatan,
+            k.cabang_toko AS kr_cabang_toko,
+            k.perusahaan AS kr_perusahaan,
+            k.provinsi AS kr_provinsi,
+            k.kota AS kr_kota,
+            k.kecamatan AS kr_kecamatan
+     FROM customer_services cs
+     LEFT JOIN karyawan k ON k.id = cs.karyawan_id
+     ${where}
+     ORDER BY lower(cs.name) ASC, cs.id ASC LIMIT :limit OFFSET :offset`,
     { ...params, limit, offset },
   );
   return { data: rows.map(present), total, limit, offset };
 }
 
 async function findOwn(id, actor) {
-  const row = await get('SELECT * FROM customer_services WHERE id = ?', [id]);
+  const row = await get(
+    `SELECT cs.*,
+            k.divisi AS kr_divisi,
+            k.jabatan AS kr_jabatan,
+            k.kategori_jabatan AS kr_kategori_jabatan,
+            k.cabang_toko AS kr_cabang_toko,
+            k.perusahaan AS kr_perusahaan,
+            k.provinsi AS kr_provinsi,
+            k.kota AS kr_kota,
+            k.kecamatan AS kr_kecamatan
+     FROM customer_services cs
+     LEFT JOIN karyawan k ON k.id = cs.karyawan_id
+     WHERE cs.id = ?`,
+    [id],
+  );
   if (!row) throw notFound('customer service');
   if (actor.type === 'apikey' && row.status_aktif !== 1) throw notFound('customer service');
-  if (actor.cabang && (row.outlet_name ?? '').toLowerCase() !== actor.cabang.toLowerCase()) throw notFound('customer service');
+  const branchName = row.outlet_name ?? row.kr_cabang_toko ?? '';
+  if (actor.cabang && branchName.toLowerCase() !== actor.cabang.toLowerCase()) throw notFound('customer service');
   return row;
 }
 

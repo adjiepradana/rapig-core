@@ -472,8 +472,13 @@
         </div>
         <div id="cs-kpis" class="grid-3"></div>
         <form class="card filters" id="cs-filters">
-          <input name="q" placeholder="Cari NIP / nama / cabang / email">
-          <input name="cabang" placeholder="Filter cabang">
+          <input name="q" placeholder="Cari nama / NIP / email">
+          <input name="divisi" placeholder="Divisi" list="dl-divisi">
+          <input name="jabatan" placeholder="Jabatan" list="dl-jabatan">
+          <input name="cabang" placeholder="Cabang toko" list="dl-cabang">
+          <input name="perusahaan" placeholder="Perusahaan">
+          <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
+          <input name="kota" placeholder="Kota">
           <select name="role" aria-label="Cluster Role">
             <option value="">Semua cluster</option>
             <option value="cs">CS</option>
@@ -483,7 +488,7 @@
             <option value="finance">Finance</option>
             <option value="checker">Checker</option>
           </select>
-          <select name="status_aktif" aria-label="Status"><option value="">Semua status</option><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
+          <select name="status_aktif" aria-label="Status"><option value="1" selected>Aktif</option><option value="">Semua status</option><option value="0">Nonaktif</option></select>
           <button class="btn primary">Terapkan</button>
           <button class="btn" type="button" id="cs-import">Import manual API</button>
         </form>

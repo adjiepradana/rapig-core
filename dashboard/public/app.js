@@ -1448,7 +1448,7 @@ async function openOutletDetail(id) {
 
 /* ------------------------------------------------------------------ customer services */
 
-const csState = { filters: {}, offset: 0, limit: 25 };
+const csState = { filters: { status_aktif: '1' }, offset: 0, limit: 25 };
 const CS_ROLE_PILL = {
   cs: 'status-up',
   koordinator: 'status-warn',
@@ -1478,11 +1478,17 @@ async function loadCustomerServices() {
     csState.offset = 0;
     loadCustomerServices().catch(fail);
   };
-  const roleCard = (role, label) => h('button', {
-    type: 'button',
-    class: `card stat stat-btn${csState.filters.role === role ? ' active' : ''}`,
-    onclick: pickRole(role),
-  }, h('strong', {}, fmtNum(br[role] ?? 0)), h('span', {}, `${label} (${fmtNum(bra[role] ?? 0)} aktif)`));
+  const roleCard = (role, label) => {
+    const aktifCnt = bra[role] ?? 0;
+    const totalCnt = br[role] ?? 0;
+    const inactiveCnt = Math.max(0, totalCnt - aktifCnt);
+    const subTxt = inactiveCnt > 0 ? `${label} (aktif · +${fmtNum(inactiveCnt)} nonaktif)` : `${label} (aktif)`;
+    return h('button', {
+      type: 'button',
+      class: `card stat stat-btn${csState.filters.role === role ? ' active' : ''}`,
+      onclick: pickRole(role),
+    }, h('strong', {}, fmtNum(aktifCnt)), h('span', {}, subTxt));
+  };
   $('#cs-kpis').replaceChildren(
     roleCard('cs', 'CS'),
     roleCard('koordinator', 'Koordinator'),
@@ -1491,14 +1497,21 @@ async function loadCustomerServices() {
     roleCard('finance', 'Finance'),
     roleCard('checker', 'Checker'),
   );
-  $('#cs-total-badge').textContent = `Total: ${fmtNum(st.total)} (${fmtNum(st.aktif)} aktif)`;
+  const nonaktifCount = Math.max(0, Number(st.total ?? 0) - Number(st.aktif ?? 0));
+  $('#cs-total-badge').textContent = `Aktif: ${fmtNum(st.aktif)} baris${nonaktifCount > 0 ? ` (+${fmtNum(nonaktifCount)} nonaktif)` : ''}`;
   renderTable($('#cs-table'), [
     { label: 'NIP', key: 'nip' },
-    { label: 'Nama Karyawan', fmt: (r) => h('button', { class: 'link', onclick: () => openCustomerServiceDetail(r.id) }, r.name) },
-    { label: 'Cabang', fmt: (r) => (r.outlet?.name ? r.outlet.name : '–') },
-    { label: 'Jabatan', fmt: (r) => (r.jabatan ? h('span', { class: `pill ${CS_ROLE_PILL[r.role] ?? ''}` }, r.jabatan) : '–') },
-    { label: 'Role', key: 'role' },
-    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-down'}` }, r.status_aktif ? 'Aktif' : 'Nonaktif') },
+    { label: 'Nama', fmt: (r) => h('button', { class: 'link', onclick: () => openCustomerServiceDetail(r.id) }, r.name) },
+    { label: 'Divisi', fmt: (r) => r.divisi ?? '–' },
+    { label: 'Jabatan', fmt: (r) => r.jabatan_karyawan ?? r.jabatan ?? '–' },
+    { label: 'Kategori', fmt: (r) => r.kategori_jabatan ?? '–' },
+    { label: 'Cluster', fmt: (r) => (r.jabatan ? h('span', { class: `pill ${CS_ROLE_PILL[r.role] ?? ''}` }, r.jabatan) : (r.role ?? '–')) },
+    { label: 'Cabang', fmt: (r) => r.cabang_toko ?? r.outlet?.name ?? '–' },
+    { label: 'Perusahaan', fmt: (r) => r.perusahaan ?? '–' },
+    { label: 'Provinsi', fmt: (r) => r.provinsi ?? '–' },
+    { label: 'Kota', fmt: (r) => r.kota ?? '–' },
+    { label: 'Kecamatan', fmt: (r) => r.kecamatan ?? '–' },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-warn'}` }, r.status_aktif ? 'aktif' : 'nonaktif') },
   ], list.data);
   renderPager($('#cs-pager'), list, (o) => { csState.offset = o; loadCustomerServices().catch(fail); });
 }
