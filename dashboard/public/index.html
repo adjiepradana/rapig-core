@@ -125,22 +125,21 @@
         <div id="kr-view-employees">
         <form class="card filters" id="kr-filters">
           <input name="q" placeholder="Cari nama / NIP">
-          <input name="divisi" placeholder="Divisi" list="dl-divisi">
-          <input name="jabatan" placeholder="Jabatan" list="dl-jabatan">
+          <input name="divisi" placeholder="Divisi (sub_divisi)" list="dl-divisi">
+          <input name="jabatan" placeholder="Jabatan (posisi)" list="dl-jabatan">
+          <input name="grade" placeholder="Grade">
           <input name="cabang_toko" placeholder="Cabang toko" list="dl-cabang">
           <input name="perusahaan" placeholder="Perusahaan">
           <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
-          <input name="kota" placeholder="Kota">
-          <input name="kecamatan" placeholder="Kecamatan">
           <select name="status_aktif" aria-label="Status"><option value="1" selected>Aktif</option><option value="">Semua status</option><option value="0">Nonaktif</option></select>
-          <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan data sensitif (didekripsi)</label>
+          <label class="check"><input type="checkbox" name="include_sensitive" value="1"> Tampilkan kolom warisan (kota/sensitif)</label>
           <button class="btn primary">Terapkan</button>
         </form>
         <div class="grid-2-1">
           <div class="card"><div class="table-wrap"><table id="kr-table"></table></div><div class="pager" id="kr-pager"></div></div>
           <div class="card">
             <div class="row-between"><h3>Rekap</h3>
-              <select id="kr-group" aria-label="Kelompokkan rekap"><option value="divisi">per divisi</option><option value="jabatan">per jabatan</option><option value="kategori_jabatan">per kategori jabatan</option><option value="cabang_toko">per cabang</option><option value="perusahaan">per perusahaan</option><option value="provinsi">per provinsi</option><option value="kota">per kota</option><option value="kecamatan">per kecamatan</option></select>
+              <select id="kr-group" aria-label="Kelompokkan rekap"><option value="divisi">per divisi</option><option value="jabatan">per jabatan</option><option value="grade">per grade</option><option value="cabang_toko">per cabang</option><option value="perusahaan">per perusahaan</option><option value="provinsi">per provinsi</option><option value="kota">per kota</option><option value="kecamatan">per kecamatan</option></select>
             </div>
             <div id="kr-stats" class="bars"></div>
           </div>
@@ -473,12 +472,12 @@
         <div id="cs-kpis" class="grid-3"></div>
         <form class="card filters" id="cs-filters">
           <input name="q" placeholder="Cari nama / NIP / email">
-          <input name="divisi" placeholder="Divisi" list="dl-divisi">
-          <input name="jabatan" placeholder="Jabatan" list="dl-jabatan">
+          <input name="divisi" placeholder="Divisi (sub_divisi)" list="dl-divisi">
+          <input name="jabatan" placeholder="Jabatan (posisi)" list="dl-jabatan">
+          <input name="grade" placeholder="Grade">
           <input name="cabang" placeholder="Cabang toko" list="dl-cabang">
           <input name="perusahaan" placeholder="Perusahaan">
           <input name="provinsi" placeholder="Provinsi" list="dl-provinsi">
-          <input name="kota" placeholder="Kota">
           <select name="role" aria-label="Cluster Role">
             <option value="">Semua cluster</option>
             <option value="cs">CS</option>

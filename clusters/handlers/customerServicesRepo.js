@@ -77,6 +77,7 @@ export function buildCustomerService(body, { partial = false } = {}) {
 
 export function present(row) {
   if (!row) return row;
+  const profil = row.kr_profil_json ?? null;
   return {
     id: row.id,
     external_id: row.external_id ?? null,
@@ -93,12 +94,17 @@ export function present(row) {
     jabatan_karyawan: row.kr_jabatan ?? row.jabatan ?? null,
     role: row.role ?? null,
     divisi: row.kr_divisi ?? null,
+    grade: row.kr_kategori_jabatan ?? null,
     kategori_jabatan: row.kr_kategori_jabatan ?? null,
     cabang_toko: row.kr_cabang_toko ?? row.outlet_name ?? null,
     perusahaan: row.kr_perusahaan ?? null,
     provinsi: row.kr_provinsi ?? null,
     kota: row.kr_kota ?? null,
     kecamatan: row.kr_kecamatan ?? null,
+    tanggal_masuk: profil?.tanggal_masuk ?? null,
+    masa_kerja: profil?.masa_kerja ?? null,
+    status_kerja: profil?.status_kerja ?? null,
+    tanggal_berakhir_probation: profil?.tanggal_berakhir_probation ?? null,
     karyawan_id: row.karyawan_id ?? null,
     crm_created_at: row.crm_created_at ?? null,
     status_aktif: row.status_aktif,
@@ -218,6 +224,7 @@ async function list(query, actor) {
   }
   for (const [paramKey, col] of [
     ['divisi', 'k.divisi'],
+    ['grade', 'k.kategori_jabatan'],
     ['kategori_jabatan', 'k.kategori_jabatan'],
     ['perusahaan', 'k.perusahaan'],
     ['provinsi', 'k.provinsi'],
@@ -256,7 +263,8 @@ async function list(query, actor) {
             k.perusahaan AS kr_perusahaan,
             k.provinsi AS kr_provinsi,
             k.kota AS kr_kota,
-            k.kecamatan AS kr_kecamatan
+            k.kecamatan AS kr_kecamatan,
+            k.profil_json AS kr_profil_json
      FROM customer_services cs
      LEFT JOIN karyawan k ON k.id = cs.karyawan_id
      ${where}
@@ -276,7 +284,8 @@ async function findOwn(id, actor) {
             k.perusahaan AS kr_perusahaan,
             k.provinsi AS kr_provinsi,
             k.kota AS kr_kota,
-            k.kecamatan AS kr_kecamatan
+            k.kecamatan AS kr_kecamatan,
+            k.profil_json AS kr_profil_json
      FROM customer_services cs
      LEFT JOIN karyawan k ON k.id = cs.karyawan_id
      WHERE cs.id = ?`,

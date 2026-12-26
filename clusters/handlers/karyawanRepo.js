@@ -58,6 +58,7 @@ function wantsReveal(query, actor) {
 }
 
 function present({ data_sensitif_enc, ...row }, reveal = false) {
+  row.grade = row.kategori_jabatan ?? null;
   row.profil_json = row.profil_json ?? null;
   row.has_data_sensitif = Boolean(data_sensitif_enc);
   if (reveal && data_sensitif_enc) {
@@ -67,11 +68,19 @@ function present({ data_sensitif_enc, ...row }, reveal = false) {
   return row;
 }
 
+function normalizeKrQuery(query) {
+  const grade = (query.get('grade') ?? '').trim();
+  if (!grade || query.get('kategori_jabatan')) return query;
+  const copy = new URLSearchParams(query);
+  copy.set('kategori_jabatan', grade);
+  return copy;
+}
+
 async function list(query, actor) {
   const reveal = wantsReveal(query, actor);
   const extra = visibleTo(actor);
   if (actor.type === 'apikey' && !query.get('status_aktif')) extra.push(['status_aktif = 1', {}]);
-  const { where, params } = buildWhere(query, FILTERS, { like: ['nama_lengkap', 'nip'], extra });
+  const { where, params } = buildWhere(normalizeKrQuery(query), FILTERS, { like: ['nama_lengkap', 'nip'], extra });
   const { limit, offset } = pagination(query);
   const { n: total } = await get(`SELECT COUNT(*) AS n FROM karyawan ${where}`, params);
   const rows = await all(`SELECT * FROM karyawan ${where} ORDER BY lower(nama_lengkap), id LIMIT :limit OFFSET :offset`, { ...params, limit, offset });
@@ -79,10 +88,11 @@ async function list(query, actor) {
 }
 
 async function stats(query, actor) {
-  const groupBy = query.get('group_by') || 'divisi';
+  const rawGroup = query.get('group_by') || 'divisi';
+  const groupBy = rawGroup === 'grade' ? 'kategori_jabatan' : rawGroup;
   const extra = visibleTo(actor);
   if (actor.type === 'apikey' && !query.get('status_aktif')) extra.push(['status_aktif = 1', {}]);
-  const { where, params } = buildWhere(query, FILTERS, { like: ['nama_lengkap', 'nip'], extra });
+  const { where, params } = buildWhere(normalizeKrQuery(query), FILTERS, { like: ['nama_lengkap', 'nip'], extra });
   if (groupBy === 'matrix') {
     return {
       group_by: 'divisi x kota',

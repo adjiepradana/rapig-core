@@ -607,21 +607,26 @@ async function loadKaryawan() {
     api('GET', `/api/data/karyawan/employees?${qs({ ...filters, include_sensitive, limit: krState.limit, offset: krState.offset })}`),
     api('GET', `/api/data/karyawan/stats?${qs({ ...filters, group_by: $('#kr-group').value })}`),
   ]);
+  const showLegacy = include_sensitive === '1';
   renderTable($('#kr-table'), [
     { label: 'NIP', key: 'nip' },
     { label: 'Nama', key: 'nama_lengkap' },
     { label: 'Divisi', key: 'divisi' },
     { label: 'Jabatan', key: 'jabatan' },
-    { label: 'Kategori', key: 'kategori_jabatan' },
+    { label: 'Grade', fmt: (r) => r.grade ?? r.kategori_jabatan ?? '–' },
     { label: 'Cabang', key: 'cabang_toko' },
     { label: 'Perusahaan', key: 'perusahaan' },
     { label: 'Provinsi', key: 'provinsi' },
-    { label: 'Kota', key: 'kota' },
-    { label: 'Kecamatan', key: 'kecamatan' },
+    { label: 'Status Kerja', fmt: (r) => r.profil_json?.status_kerja ?? '–' },
+    { label: 'Tgl Masuk', fmt: (r) => r.profil_json?.tanggal_masuk ?? '–' },
+    { label: 'Masa Kerja', fmt: (r) => r.profil_json?.masa_kerja ?? '–' },
+    { label: 'Akhir Probation', fmt: (r) => r.profil_json?.tanggal_berakhir_probation || '–' },
     { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-warn'}` }, r.status_aktif ? 'aktif' : 'nonaktif') },
-    include_sensitive === '1'
-      ? { label: 'Data sensitif (didekripsi)', wrap: true, fmt: (r) => (r.data_sensitif ? Object.entries(r.data_sensitif).map(([k, v]) => `${k}: ${v}`).join(' · ') : r.data_sensitif_error ?? '–') }
-      : { label: 'Data sensitif', fmt: (r) => (r.has_data_sensitif ? '🔒 terenkripsi' : '–') },
+    ...(showLegacy ? [
+      { label: 'Kota', key: 'kota' },
+      { label: 'Kecamatan', key: 'kecamatan' },
+      { label: 'Data sensitif (didekripsi)', wrap: true, fmt: (r) => (r.data_sensitif ? Object.entries(r.data_sensitif).map(([k, v]) => `${k}: ${v}`).join(' · ') : r.data_sensitif_error ?? '–') },
+    ] : []),
     { label: '', fmt: (r) => (r.status_aktif ? h('button', { class: 'btn small danger', onclick: () => deactivateKaryawan(r) }, 'Nonaktifkan') : '') },
   ], list.data);
   renderPager($('#kr-pager'), list, (o) => { krState.offset = o; loadKaryawan().catch(fail); });
@@ -1504,13 +1509,15 @@ async function loadCustomerServices() {
     { label: 'Nama', fmt: (r) => h('button', { class: 'link', onclick: () => openCustomerServiceDetail(r.id) }, r.name) },
     { label: 'Divisi', fmt: (r) => r.divisi ?? '–' },
     { label: 'Jabatan', fmt: (r) => r.jabatan_karyawan ?? r.jabatan ?? '–' },
-    { label: 'Kategori', fmt: (r) => r.kategori_jabatan ?? '–' },
+    { label: 'Grade', fmt: (r) => r.grade ?? r.kategori_jabatan ?? '–' },
     { label: 'Cluster', fmt: (r) => (r.jabatan ? h('span', { class: `pill ${CS_ROLE_PILL[r.role] ?? ''}` }, r.jabatan) : (r.role ?? '–')) },
     { label: 'Cabang', fmt: (r) => r.cabang_toko ?? r.outlet?.name ?? '–' },
     { label: 'Perusahaan', fmt: (r) => r.perusahaan ?? '–' },
     { label: 'Provinsi', fmt: (r) => r.provinsi ?? '–' },
-    { label: 'Kota', fmt: (r) => r.kota ?? '–' },
-    { label: 'Kecamatan', fmt: (r) => r.kecamatan ?? '–' },
+    { label: 'Status Kerja', fmt: (r) => r.status_kerja ?? '–' },
+    { label: 'Tgl Masuk', fmt: (r) => r.tanggal_masuk ?? '–' },
+    { label: 'Masa Kerja', fmt: (r) => r.masa_kerja ?? '–' },
+    { label: 'Akhir Probation', fmt: (r) => r.tanggal_berakhir_probation || '–' },
     { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.status_aktif ? 'status-up' : 'status-warn'}` }, r.status_aktif ? 'aktif' : 'nonaktif') },
   ], list.data);
   renderPager($('#cs-pager'), list, (o) => { csState.offset = o; loadCustomerServices().catch(fail); });

@@ -160,6 +160,8 @@ test('syncCsFromStaffApi upserts karyawan, clusters 6 roles, and preserves legac
   assert.equal(apiCsList.data[0].divisi, 'Frontliner');
   assert.equal(apiCsList.data[0].jabatan_karyawan, 'Staff');
   assert.equal(apiCsList.data[0].cabang_toko, 'Subang');
+  assert.equal(apiCsList.data[0].status_kerja, 'Tetap');
+  assert.equal(apiCsList.data[0].grade, null);
 
   const divFilter = await callCs('GET', '', 'divisi=Finance', apiKeyActor);
   assert.equal(divFilter.total, 1);
