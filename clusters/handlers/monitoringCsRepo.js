@@ -386,11 +386,25 @@ async function visitStats(actor) {
             COUNT(*) FILTER (WHERE outcome = 'sold' AND invalidation_json IS NULL) AS sold_count,
             COUNT(*) FILTER (WHERE outcome = 'checked') AS checked_count,
             COUNT(*) FILTER (WHERE outcome IN ('cancelled_by_customer', 'cancelled')) AS cancelled_count,
+            COUNT(*) FILTER (WHERE lower(COALESCE(status, '')) = 'lunas' AND invalidation_json IS NULL) AS lunas_count,
+            COUNT(*) FILTER (WHERE lower(COALESCE(status, '')) = 'dicek' AND invalidation_json IS NULL) AS dicek_count,
+            COUNT(*) FILTER (WHERE lower(COALESCE(status, '')) = 'batal' AND invalidation_json IS NULL) AS batal_count,
+            COUNT(*) FILTER (WHERE lower(COALESCE(status, '')) = 'menunggu_pembayaran' AND invalidation_json IS NULL) AS menunggu_pembayaran_count,
+            COUNT(*) FILTER (WHERE lower(COALESCE(status, '')) = 'dibayar' AND invalidation_json IS NULL) AS dibayar_count,
+            COUNT(*) FILTER (WHERE lower(COALESCE(status, '')) = 'aktif' AND invalidation_json IS NULL) AS aktif_count,
             COUNT(*) FILTER (WHERE transaction_type IN ('jual', 'tukar') AND outcome = 'sold' AND invalidation_json IS NULL) AS jual_count,
             COALESCE(SUM(nota_total) FILTER (WHERE transaction_type IN ('jual', 'tukar') AND outcome = 'sold' AND invalidation_json IS NULL), 0) AS jual_total_nominal,
             COUNT(*) FILTER (WHERE transaction_type = 'beli' AND outcome = 'sold' AND invalidation_json IS NULL) AS beli_count,
             COALESCE(SUM(nota_total) FILTER (WHERE transaction_type = 'beli' AND outcome = 'sold' AND invalidation_json IS NULL), 0) AS beli_total_nominal
      FROM moncs_visits ${where}`,
+    params,
+  );
+  const statusWhere = `${where ? where + ' AND ' : 'WHERE '} invalidation_json IS NULL`;
+  const byStatus = await all(
+    `SELECT COALESCE(lower(NULLIF(trim(status), '')), 'tidak_diketahui') AS status,
+            COUNT(*) AS count
+     FROM moncs_visits ${statusWhere}
+     GROUP BY 1 ORDER BY count DESC, 1`,
     params,
   );
   // Exclude salah_input from cancellation reason analysis per section 7.2a.
@@ -403,7 +417,7 @@ async function visitStats(actor) {
      GROUP BY 1, 2 ORDER BY count DESC, 1 LIMIT 15`,
     params,
   );
-  return { ...summary, topCancellationReasons: topReasons };
+  return { ...summary, byStatus, topCancellationReasons: topReasons };
 }
 
 async function listQueueCalls(query, actor) {

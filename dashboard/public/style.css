@@ -362,3 +362,29 @@ label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--i
 }
 .itx-advanced-body { margin-top: 10px; display: grid; gap: 8px; }
 .itx-advanced-body .filters { margin: 0; }
+
+/* Monitoring CS visit status KPIs (CSP-safe) */
+.mv-status-other {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -6px 0 16px;
+}
+.mv-status-other .muted { font-size: 12px; }
+.status-chip {
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--grid);
+  background: var(--surface);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.status-chip:hover { border-color: var(--brand); }
+.status-chip.active { border-color: var(--brand); font-weight: 600; }
+.stat-btn.is-lunas strong { color: #1f6b41; }
+.stat-btn.is-dicek strong { color: #8c5c00; }
+.stat-btn.is-batal strong { color: var(--critical-text); }

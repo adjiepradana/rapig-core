@@ -165,6 +165,10 @@ test('visits sync enforces exclude_demo=true, encrypts snapshot, and separates j
   assert.equal(st.jual_total_nominal, 10000000);
   assert.equal(st.beli_total_nominal, 4000000);
   assert.equal(st.invalidated, 1);
+  assert.equal(typeof st.lunas_count, 'number');
+  assert.equal(typeof st.dicek_count, 'number');
+  assert.equal(typeof st.batal_count, 'number');
+  assert.ok(Array.isArray(st.byStatus));
   assert.deepEqual(st.topCancellationReasons.map((r) => r.reason_code), ['harga_tidak_cocok']);
 });
 

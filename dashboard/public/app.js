@@ -1749,23 +1749,81 @@ async function loadMoncsReviews() {
   renderPager($('#mgr-pager'), res, (o) => { mgrState.offset = o; loadMoncsReviews().catch(fail); });
 }
 
+const MV_STATUS_LABEL = {
+  lunas: 'Lunas',
+  dicek: 'Dicek',
+  batal: 'Batal',
+  menunggu_pembayaran: 'Menunggu pembayaran',
+  dibayar: 'Dibayar',
+  aktif: 'Aktif',
+  tidak_diketahui: 'Tidak diketahui',
+};
+
+function mvStatusPillClass(r) {
+  if (r.invalidation) return 'status-down';
+  const s = String(r.status ?? '').toLowerCase();
+  if (s === 'lunas' || s === 'dibayar') return 'status-up';
+  if (s === 'batal') return 'status-down';
+  if (s === 'dicek' || s === 'menunggu_pembayaran' || s === 'aktif') return 'status-warn';
+  if (r.outcome === 'sold') return 'status-up';
+  if (r.outcome?.startsWith('cancelled')) return 'status-down';
+  return 'status-warn';
+}
+
 async function loadMoncsVisits() {
   const [res, st] = await Promise.all([
     api('GET', `/api/data/monitoring_cs/visits?${qs({ ...mvState.filters, limit: mvState.limit, offset: mvState.offset })}`),
     api('GET', '/api/data/monitoring_cs/visits/stats'),
   ]);
+  const activeStatus = String(mvState.filters.status ?? '').toLowerCase();
+  const pickStatus = (statusVal) => () => {
+    const form = $('#mv-filters');
+    form.elements.status.value = statusVal && activeStatus === statusVal ? '' : statusVal;
+    mvState.filters = formObj(form);
+    mvState.offset = 0;
+    loadMoncsVisits().catch(fail);
+  };
   $('#mv-kpis').replaceChildren(
-    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.total)), h('span', {}, `Total kunjungan (${fmtNum(st.invalidated)} diinvalidasi)`)),
+    h('button', { type: 'button', class: `card stat stat-btn${!activeStatus ? ' active' : ''}`, onclick: pickStatus('') },
+      h('strong', {}, fmtNum(st.total)),
+      h('span', {}, `Total kunjungan (${fmtNum(st.invalidated)} diinvalidasi)`),
+    ),
     h('div', { class: 'card stat' }, h('strong', {}, fmtRpShort(st.jual_total_nominal)), h('span', {}, `Jual ke toko (${fmtNum(st.jual_count)}x)`)),
     h('div', { class: 'card stat' }, h('strong', {}, fmtRpShort(st.beli_total_nominal)), h('span', {}, `Beli dari toko (${fmtNum(st.beli_count)}x)`)),
-    h('div', { class: 'card stat' }, h('strong', {}, `${fmtNum(st.cancelled_count)} / ${fmtNum(st.checked_count)}`), h('span', {}, 'Batal / Cek emas')),
   );
+  const statusCard = (key, count, label, extraCls) => h('button', {
+    type: 'button',
+    class: `card stat stat-btn ${extraCls}${activeStatus === key ? ' active' : ''}`,
+    onclick: pickStatus(key),
+  }, h('strong', {}, fmtNum(count ?? 0)), h('span', {}, label));
+  $('#mv-status-kpis').replaceChildren(
+    statusCard('lunas', st.lunas_count, 'Lunas', 'is-lunas'),
+    statusCard('dicek', st.dicek_count, 'Dicek', 'is-dicek'),
+    statusCard('batal', st.batal_count, 'Batal', 'is-batal'),
+  );
+  const known = new Set(['lunas', 'dicek', 'batal']);
+  const otherStatuses = (st.byStatus ?? []).filter((x) => !known.has(x.status) && Number(x.count) > 0);
+  const otherWrap = $('#mv-status-other');
+  if (otherStatuses.length) {
+    otherWrap.hidden = false;
+    otherWrap.replaceChildren(
+      h('span', { class: 'muted' }, 'Status lainnya:'),
+      ...otherStatuses.map((x) => h('button', {
+        type: 'button',
+        class: `status-chip${activeStatus === x.status ? ' active' : ''}`,
+        onclick: pickStatus(x.status),
+      }, `${MV_STATUS_LABEL[x.status] ?? x.status}: ${fmtNum(x.count)}`)),
+    );
+  } else {
+    otherWrap.hidden = true;
+    otherWrap.replaceChildren();
+  }
   renderTable($('#mv-table'), [
     { label: 'Nota', fmt: (r) => h('button', { class: 'link', onclick: () => openMoncsVisitDetail(r.id) }, r.number ?? r.id.slice(0, 8)) },
     { label: 'Cabang', fmt: (r) => r.branch?.code ?? r.branch?.name ?? '–' },
     { label: 'Pelanggan', fmt: (r) => r.customer_name ?? r.customer_nik ?? '–' },
     { label: 'Jenis', fmt: (r) => r.transaction_type ?? '–' },
-    { label: 'Status', fmt: (r) => h('span', { class: `pill ${r.invalidation ? 'status-down' : r.outcome === 'sold' ? 'status-up' : r.outcome?.startsWith('cancelled') ? 'status-down' : 'status-warn'}` }, r.invalidation ? 'diinvalidasi' : (r.status ?? r.outcome ?? '–')) },
+    { label: 'Status', fmt: (r) => h('span', { class: `pill ${mvStatusPillClass(r)}` }, r.invalidation ? 'diinvalidasi' : (r.status ?? r.outcome ?? '–')) },
     { label: 'Nota total', num: true, fmt: (r) => (r.nota_total ? fmtRp(r.nota_total) : '–') },
     { label: 'Rating', num: true, fmt: (r) => r.rating ?? '–' },
     { label: 'Waktu', fmt: (r) => fmtTime(r.created_at) },
@@ -2120,7 +2178,12 @@ function bindForms() {
   $('#mc-filters').addEventListener('submit', (e) => { e.preventDefault(); mcState.filters = formObj(e.target); mcState.offset = 0; loadMoncsCustomers().catch(fail); });
   $('#mc-detail-close').addEventListener('click', () => { $('#mc-detail').hidden = true; });
   $('#mgr-filters').addEventListener('submit', (e) => { e.preventDefault(); mgrState.filters = formObj(e.target); mgrState.offset = 0; loadMoncsReviews().catch(fail); });
-  $('#mv-filters').addEventListener('submit', (e) => { e.preventDefault(); mvState.filters = formObj(e.target); mvState.offset = 0; loadMoncsVisits().catch(fail); });
+  const applyMvFilters = () => { mvState.filters = formObj($('#mv-filters')); mvState.offset = 0; loadMoncsVisits().catch(fail); };
+  $('#mv-filters').addEventListener('submit', (e) => { e.preventDefault(); applyMvFilters(); });
+  $('#mv-filters').elements.type.addEventListener('change', applyMvFilters);
+  $('#mv-filters').elements.status.addEventListener('change', applyMvFilters);
+  $('#mv-filters').elements.outcome.addEventListener('change', applyMvFilters);
+  $('#mv-filters').elements.exclude_invalidated.addEventListener('change', applyMvFilters);
   $('#mv-detail-close').addEventListener('click', () => { $('#mv-detail').hidden = true; });
   $('#mqc-filters').addEventListener('submit', (e) => { e.preventDefault(); mqcState.filters = formObj(e.target); mqcState.offset = 0; loadMoncsQueueCalls().catch(fail); });
   $('#cutoff-form').addEventListener('submit', async (e) => {

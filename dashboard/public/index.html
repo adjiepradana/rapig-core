@@ -676,13 +676,16 @@
           <div class="table-wrap"><table id="mgr-table"></table></div>
           <div class="pager" id="mgr-pager"></div>
         </div>
-        <div id="mv-kpis" class="grid-4"></div>
+        <div id="mv-kpis" class="grid-3"></div>
+        <div id="mv-status-kpis" class="grid-3"></div>
+        <div id="mv-status-other" class="mv-status-other" hidden></div>
         <div class="card">
           <h3>Kunjungan &amp; Transaksi Counter</h3>
           <form class="filters" id="mv-filters">
             <input name="q" placeholder="Cari nomor nota / nama">
             <input name="branch" placeholder="Kode cabang (mis. PST)">
             <select name="type" aria-label="Jenis"><option value="">Semua jenis</option><option value="jual">Jual</option><option value="beli">Beli</option><option value="cek">Cek Emas</option><option value="tukar">Tukar</option></select>
+            <select name="status" aria-label="Status"><option value="">Semua status</option><option value="lunas">Lunas</option><option value="dicek">Dicek</option><option value="batal">Batal</option><option value="menunggu_pembayaran">Menunggu pembayaran</option><option value="dibayar">Dibayar</option><option value="aktif">Aktif</option></select>
             <select name="outcome" aria-label="Hasil"><option value="">Semua hasil</option><option value="sold">Jadi (sold)</option><option value="checked">Cek selesai</option><option value="cancelled_by_customer">Batal pelanggan</option><option value="cancelled">Batal petugas</option><option value="in_progress">Berjalan</option></select>
             <label class="check"><input type="checkbox" name="exclude_invalidated" value="1"> Kecualikan diinvalidasi</label>
             <button class="btn primary">Terapkan</button>
