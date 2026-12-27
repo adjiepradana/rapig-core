@@ -421,6 +421,39 @@ async function api(req, res, path, query, user) {
     }
   }
 
+  // Ionbit customers sync control plane (GET /customers -> transaction_users, encrypted phone & blind index).
+  if (a === 'ionbit-customers') {
+    if (b === 'status' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/ionbit-customers/status', { actor: user.sub }));
+    if (b === 'progress' && M === 'GET') return sendJson(res, 200, await clusterFetch('GET', '/internal/ionbit-customers/progress', { actor: user.sub }));
+    if (b === 'stop' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/ionbit-customers/stop', { actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_CUSTOMERS_STOP', detail: out });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'auto-backfill' && c === 'start' && M === 'POST') {
+      const body = await readJson(req, 8192);
+      const out = await clusterFetch('POST', '/internal/ionbit-customers/auto-backfill/start', { body, actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_CUSTOMERS_AUTO_BACKFILL_START', detail: out });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'auto-backfill' && c === 'stop' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/ionbit-customers/auto-backfill/stop', { actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_CUSTOMERS_AUTO_BACKFILL_STOP', detail: out });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'sync' && M === 'POST') {
+      const body = await readJson(req, 8192);
+      const out = await clusterFetch('POST', '/internal/ionbit-customers/sync', { body, actor: user.sub, timeoutMs: 300_000 });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_CUSTOMERS_SYNC', detail: { mode: out.mode, inserted: out.inserted, updated: out.updated, pagesFetched: out.pagesFetched } });
+      return sendJson(res, 200, out);
+    }
+    if (b === 'reset-cursor' && M === 'POST') {
+      const out = await clusterFetch('POST', '/internal/ionbit-customers/reset-cursor', { actor: user.sub });
+      await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'IONBIT_CUSTOMERS_RESET_CURSOR', detail: out });
+      return sendJson(res, 200, out);
+    }
+  }
+
   // Official website outlet crawler control plane (rajaemasindonesia.co.id/#lokasi -> 143 stores).
   if (a === 'website-outlets') {
     if (b === 'preview' && M === 'GET') {

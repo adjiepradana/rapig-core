@@ -340,6 +340,36 @@
       <!-- Nasabah -->
       <section data-panel="nasabah" hidden>
         <header class="page-head"><h1>Nasabah</h1><span class="muted">dikelompokkan per kota/kabupaten, kecamatan, dan status transaksi</span></header>
+        <div class="card sync-card">
+          <div class="sync-head">
+            <div class="sync-head-info">
+              <div class="sync-title-row">
+                <h3>Sinkronisasi Nasabah Ionbit</h3>
+                <span class="pill" id="icust-pill">memuat…</span>
+              </div>
+              <p class="muted" id="icust-status">Sumber: <code>GET /api/v1/customers</code></p>
+            </div>
+            <div class="actions">
+              <button class="btn" type="button" id="icust-sync-new">Tarik nasabah baru</button>
+              <button class="btn primary" type="button" id="icust-auto-btn">Backfill semua</button>
+              <button class="btn small" type="button" id="icust-reset-cursor">Reset cursor</button>
+            </div>
+          </div>
+          <div id="icust-kpis" class="grid-3 sync-kpis"></div>
+          <div id="icust-progress-wrap" class="sync-progress-wrap" hidden>
+            <div class="row-between">
+              <strong id="icust-progress-label">Menyiapkan sinkronisasi…</strong>
+              <span class="muted" id="icust-progress-eta">Estimasi dihitung…</span>
+            </div>
+            <progress id="icust-progress-bar" class="sync-progress" max="100" aria-label="Progres sinkronisasi nasabah Ionbit"></progress>
+            <p class="muted" id="icust-progress-meta"></p>
+          </div>
+          <div id="icust-alert" class="sync-alert" hidden>
+            <strong>Sinkronisasi terakhir gagal</strong>
+            <p id="icust-alert-body"></p>
+          </div>
+          <p class="muted sync-foot">Menarik nasabah dari Ionbit ke <code>transaction_users</code> (no. HP terenkripsi AES-256-GCM + dedup HMAC <code>no_telepon_idx</code>). Tidak mengubah nama/wilayah nasabah lama maupun ledger <code>gold_transactions</code>.</p>
+        </div>
         <form class="card filters" id="ns-filters">
           <input name="q" placeholder="Cari nama">
           <input name="kota" placeholder="Kota / kabupaten">

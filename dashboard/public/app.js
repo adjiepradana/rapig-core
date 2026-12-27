@@ -1246,11 +1246,185 @@ function bindImport() {
 
 /* ------------------------------------------------------------------ nasabah */
 
-const nsState = { filters: {}, offset: 0, limit: 25 };
+const nsState = { filters: {}, offset: 0, limit: 25, pollTimer: null };
+let icustWasRunning = false;
+let icustLastRefreshPage = 0;
+
+function stopIcustPolling() {
+  if (nsState.pollTimer) {
+    clearInterval(nsState.pollTimer);
+    nsState.pollTimer = null;
+  }
+}
+
+function renderIcustProgress(prog, isRunning, ab = null) {
+  const wrap = $('#icust-progress-wrap');
+  const bar = $('#icust-progress-bar');
+  const label = $('#icust-progress-label');
+  const eta = $('#icust-progress-eta');
+  const meta = $('#icust-progress-meta');
+  if (!wrap || !bar) return;
+
+  if (!prog && !isRunning && !(ab?.active)) {
+    wrap.hidden = true;
+    wrap.classList.remove('is-done', 'is-error');
+    return;
+  }
+  wrap.hidden = false;
+  wrap.classList.remove('is-done', 'is-error');
+
+  if (ab?.active && !isRunning && ab.restingMs > 0) {
+    bar.value = 100;
+    label.textContent = `Backfill aktif · Batch #${fmtNum(ab.batchesDone)} selesai (+${fmtNum(ab.totalInsertedSession)} baru)`;
+    eta.textContent = `Istirahat: ${fmtDuration(ab.restingMs)}`;
+    meta.textContent = `Sesi ini: +${fmtNum(ab.totalInsertedSession)} baru · ${fmtNum(ab.totalUpdatedSession)} diperbarui · ${fmtNum(ab.totalExistingSession)} sudah ada · ${fmtNum(ab.totalInvalidSession)} HP dilewati${ab.lastError ? ` · Gangguan terakhir: ${ab.lastError}` : ''}`;
+    return;
+  }
+
+  if (isRunning || prog?.state === 'running') {
+    const done = prog?.pagesDone ?? 0;
+    const target = prog?.pagesTarget ?? 0;
+    if (done > 0 && target > 0) {
+      bar.value = prog.lastPage && prog.mode === 'backfill'
+        ? Math.min(100, Math.round((prog.currentPage / prog.lastPage) * 100))
+        : (prog.percent ?? 0);
+      const pageTxt = prog.lastPage ? `hal. ${fmtNum(prog.currentPage)}/${fmtNum(prog.lastPage)}` : `hal. ${fmtNum(done)}/${fmtNum(target)}`;
+      label.textContent = `${prog.mode === 'backfill' ? 'Backfill nasabah' : 'Menarik nasabah baru'} · ${pageTxt} (${bar.value}%)`;
+      const etaTxt = prog.mode === 'backfill' && prog.totalEtaMs ? `Sisa ~${fmtDuration(prog.totalEtaMs)}` : (prog.etaMs !== null ? `Sisa batch ~${fmtDuration(prog.etaMs)}` : 'menghitung…');
+      eta.textContent = `Berjalan: ${fmtDuration(prog.elapsedMs)} · ${etaTxt}`;
+      meta.textContent = `+${fmtNum(prog.rowsNew ?? 0)} baru · ${fmtNum(prog.rowsUpdated ?? 0)} diperbarui · ${fmtNum(prog.rowsExisting ?? 0)} sudah ada${prog.skippedInvalidPhone ? ` · ${fmtNum(prog.skippedInvalidPhone)} HP dilewati` : ''}`;
+    } else {
+      bar.removeAttribute('value');
+      label.textContent = 'Menghubungi Ionbit /customers…';
+      eta.textContent = `Berjalan ${fmtDuration(prog?.elapsedMs ?? 0)}`;
+      meta.textContent = 'Mengambil halaman pertama, estimasi waktu muncul sebentar lagi.';
+    }
+    return;
+  }
+
+  if (prog?.state === 'done' || prog?.state === 'stopped') {
+    wrap.classList.add('is-done');
+    bar.value = prog.state === 'done' ? 100 : (prog.percent ?? 0);
+    label.textContent = prog.state === 'stopped'
+      ? `Dihentikan aman: +${fmtNum(prog.rowsNew ?? 0)} baru (${fmtNum(prog.pagesDone ?? 0)} hal.)`
+      : `Sync selesai: +${fmtNum(prog.rowsNew ?? 0)} baru · ${fmtNum(prog.rowsUpdated ?? 0)} diperbarui · ${fmtNum(prog.rowsExisting ?? 0)} sudah ada`;
+    eta.textContent = `Durasi: ${fmtDuration(prog.elapsedMs)}`;
+    meta.textContent = prog.hasMore && prog.mode === 'backfill'
+      ? `Cursor tersimpan di hal. ${fmtNum((prog.currentPage ?? 0) + 1)}/${fmtNum(prog.lastPage ?? '?')}. Klik "Backfill semua" untuk lanjut.`
+      : (prog.skippedInvalidPhone ? `${fmtNum(prog.skippedInvalidPhone)} baris dilewati karena nomor HP tidak valid.` : 'Data sudah sinkron.');
+    return;
+  }
+
+  if (prog?.state === 'error') {
+    wrap.classList.add('is-error');
+    bar.value = prog.percent ?? 0;
+    label.textContent = 'Sinkronisasi nasabah gagal';
+    eta.textContent = `Berhenti setelah ${fmtDuration(prog.elapsedMs)}`;
+    meta.textContent = prog.error ?? 'Terjadi kesalahan saat menarik data dari Ionbit.';
+  }
+}
+
+function syncIcustButtons(st, isStopping = false) {
+  const newBtn = $('#icust-sync-new');
+  const autoBtn = $('#icust-auto-btn');
+  const resetBtn = $('#icust-reset-cursor');
+  const busy = Boolean(st.running || st.autoBackfill?.active);
+  if (newBtn) newBtn.disabled = st.configured === false || busy;
+  if (resetBtn) resetBtn.disabled = !st.cursor || busy;
+  if (autoBtn) {
+    if (st.autoBackfill?.active) {
+      autoBtn.className = 'btn danger';
+      autoBtn.textContent = isStopping ? 'Menghentikan…' : 'Hentikan';
+      autoBtn.disabled = Boolean(isStopping);
+    } else {
+      autoBtn.className = 'btn primary';
+      autoBtn.textContent = st.cursor?.nextPage ? `Lanjut backfill (hal. ${fmtNum(st.cursor.nextPage)})` : 'Backfill semua';
+      autoBtn.disabled = st.configured === false || Boolean(st.running);
+    }
+  }
+}
+
+function startIcustPolling() {
+  if (nsState.pollTimer) return;
+  nsState.pollTimer = setInterval(async () => {
+    const panel = document.querySelector('[data-panel="nasabah"]');
+    if (!panel || panel.hidden || document.hidden) {
+      if (!panel || panel.hidden) stopIcustPolling();
+      return;
+    }
+    try {
+      const st = await api('GET', '/api/ionbit-customers/progress');
+      syncIcustButtons(st, st.running && st.cancelRequested);
+      renderIcustProgress(st.progress, st.running, st.autoBackfill);
+      const done = st.progress?.pagesDone ?? 0;
+      if (st.running && done >= icustLastRefreshPage + 10) {
+        icustLastRefreshPage = done;
+        loadNasabah().catch(fail);
+      }
+      if (icustWasRunning && !st.running) {
+        icustLastRefreshPage = 0;
+        loadNasabah().catch(fail);
+      }
+      icustWasRunning = Boolean(st.running);
+      if (!st.running && !st.autoBackfill?.active) {
+        stopIcustPolling();
+        loadNasabah().catch(fail);
+      }
+    } catch { /* keep polling quietly */ }
+  }, 2000);
+}
+
+async function loadIonbitCustomersStatus() {
+  const st = await api('GET', '/api/ionbit-customers/status');
+  const pill = $('#icust-pill');
+  const statusEl = $('#icust-status');
+  const alertEl = $('#icust-alert');
+  if (!st.configured) {
+    pill.className = 'pill status-warn';
+    pill.textContent = 'Belum diset';
+    statusEl.textContent = `IONBIT_API_KEY belum diisi di .env server (${st.baseUrl})`;
+  } else if (st.running || st.autoBackfill?.active) {
+    pill.className = 'pill status-warn';
+    pill.textContent = 'Berjalan…';
+    statusEl.textContent = `Menarik data dari ${st.baseUrl}/customers`;
+  } else if (st.lastError) {
+    pill.className = 'pill status-down';
+    pill.textContent = 'Perlu dicek';
+    statusEl.textContent = `Terakhir sync: ${fmtTime(st.lastFinishedAt)} · Sumber: ${st.baseUrl}`;
+  } else {
+    pill.className = st.syncEnabled ? 'pill status-up' : 'pill';
+    pill.textContent = st.syncEnabled ? 'Auto-sync aktif' : 'Manual';
+    const hrsTxt = st.syncHours ? `, ${st.syncHours} WIB` : ', 24 jam';
+    const intTxt = st.syncIntervalMs ? `tiap ${fmtDuration(st.syncIntervalMs)}` : 'tiap 1 mnt';
+    statusEl.textContent = `${st.syncEnabled ? `Auto-sync aktif (${intTxt}${hrsTxt})` : 'Auto-sync: manual (IONBIT_CUSTOMERS_SYNC_ENABLED=0)'} · Terakhir sync: ${fmtTime(st.autoSync?.lastFinishedAt ?? st.lastFinishedAt)}`;
+  }
+  if (st.lastError && !st.running) {
+    $('#icust-alert-body').textContent = st.lastError;
+    alertEl.hidden = false;
+  } else {
+    alertEl.hidden = true;
+  }
+  const gap = st.remoteTotal !== null ? Math.max(0, st.remoteTotal - st.totalInDb) : null;
+  $('#icust-kpis').replaceChildren(
+    h('div', { class: 'card stat' }, h('strong', {}, fmtNum(st.totalInDb)), h('span', {}, 'Total nasabah DB')),
+    h('div', { class: 'card stat' }, h('strong', {}, st.remoteTotal !== null ? fmtNum(st.remoteTotal) : '–'), h('span', {}, 'Total di Ionbit')),
+    h('div', { class: 'card stat' }, h('strong', {}, gap !== null ? fmtNum(gap) : fmtNum(st.autoSync?.lastCount ?? 0)), h('span', {}, gap !== null ? 'Estimasi belum masuk' : 'Baru di sync terakhir')),
+  );
+  syncIcustButtons(st, st.running && st.cancelRequested);
+  icustWasRunning = Boolean(st.running);
+  if (st.running || st.autoBackfill?.active) {
+    renderIcustProgress(st.progress, st.running, st.autoBackfill);
+    startIcustPolling();
+  } else if (st.progress?.state === 'done' || st.progress?.state === 'stopped' || st.progress?.state === 'error') {
+    renderIcustProgress(st.progress, false, st.autoBackfill);
+  }
+}
+
 async function loadNasabah() {
   const [list, clusters] = await Promise.all([
     api('GET', `/api/data/transactions/nasabah?${qs({ ...nsState.filters, limit: nsState.limit, offset: nsState.offset })}`),
     api('GET', `/api/data/transactions/nasabah/cluster?${qs({ ...nsState.filters, group_by: $('#ns-group').value })}`),
+    loadIonbitCustomersStatus().catch(() => {}),
   ]);
   const byStatus = clusters.group_by === 'transaksi';
   const pick = (r) => async () => {
@@ -2058,6 +2232,45 @@ function bindForms() {
   $('#ns-filters').addEventListener('submit', (e) => { e.preventDefault(); nsState.filters = formObj(e.target); nsState.offset = 0; loadNasabah().catch(fail); });
   $('#ns-group').addEventListener('change', () => loadNasabah().catch(fail));
   $('#ns-import').addEventListener('click', () => showTab('import'));
+  $('#icust-sync-new').addEventListener('click', async () => {
+    const btn = $('#icust-sync-new');
+    btn.disabled = true;
+    icustLastRefreshPage = 0;
+    renderIcustProgress({ state: 'running', mode: 'auto', pagesDone: 0, pagesTarget: 5, elapsedMs: 0 }, true);
+    startIcustPolling();
+    try {
+      const out = await api('POST', '/api/ionbit-customers/sync', { mode: 'auto', maxPages: 5 });
+      toast(`Sync nasabah selesai: +${fmtNum(out.inserted)} baru, ${fmtNum(out.updated)} diperbarui, ${fmtNum(out.existing)} sudah ada.`);
+      await loadNasabah();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
+  $('#icust-auto-btn').addEventListener('click', async () => {
+    const btn = $('#icust-auto-btn');
+    const isActive = btn.textContent.includes('Hentikan');
+    btn.disabled = true;
+    try {
+      if (isActive) {
+        await api('POST', '/api/ionbit-customers/auto-backfill/stop', {});
+        toast('Backfill nasabah dihentikan aman — cursor tersimpan.');
+      } else {
+        await api('POST', '/api/ionbit-customers/auto-backfill/start', { maxPages: 50, delayMs: 250, restMs: 10000 });
+        icustLastRefreshPage = 0;
+        toast('Backfill nasabah Ionbit aktif (50 hal./batch, istirahat 10 dtk).');
+        startIcustPolling();
+      }
+      await loadIonbitCustomersStatus();
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
+  $('#icust-reset-cursor').addEventListener('click', async () => {
+    if (!confirm('Reset cursor backfill nasabah Ionbit? Backfill berikutnya akan mulai ulang dari halaman 1 (aman/dedup by no. HP).')) return;
+    try {
+      await api('POST', '/api/ionbit-customers/reset-cursor', {});
+      toast('Cursor backfill nasabah direset');
+      await loadIonbitCustomersStatus();
+    } catch (err) { fail(err); }
+  });
   $('#ot-filters').addEventListener('submit', (e) => { e.preventDefault(); otState.filters = formObj(e.target); otState.offset = 0; loadOutlets().catch(fail); });
   $('#wot-filters').addEventListener('submit', (e) => { e.preventDefault(); wotState.filters = formObj(e.target); wotState.offset = 0; loadWebsiteOutlets().catch(fail); });
   $('#wot-preview-btn').addEventListener('click', runWebsiteOutletsPreview);

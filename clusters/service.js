@@ -18,6 +18,7 @@ import * as compatV1 from './handlers/compatV1Repo.js';
 import { getSyncStatus, testMoncsConnection, runMoncsSync, resetSyncCursor, listCutoffs, upsertCutoff, deleteCutoff, startMoncsScheduler } from './sync/moncsSync.js';
 import { getLmsStatus, runLmsSync } from './sync/ionbitLmsSync.js';
 import { getIonbitTxStatus, getIonbitTxProgress, requestIonbitTxStop, startAutoBackfill, stopAutoBackfill, fetchIonbitMonthlyTargets, syncIonbitTransactions, resetIonbitTxCursor, startIonbitTxScheduler } from './sync/ionbitTxSync.js';
+import { getIonbitCustomersStatus, getIonbitCustomersProgress, requestIonbitCustomersStop, startIonbitCustomersBackfill, stopIonbitCustomersBackfill, syncIonbitCustomers, resetIonbitCustomersCursor, startIonbitCustomersScheduler } from './sync/ionbitCustomersSync.js';
 import { previewWebsiteOutlets, syncWebsiteOutlets } from './sync/websiteOutletsSync.js';
 import { getStaffCsStatus, syncCsFromStaffApi, syncCsFromKaryawan, syncResignFromStaffApi, pruneIonbitCs } from './sync/staffCsSync.js';
 import { runImport } from './import/importer.js';
@@ -204,6 +205,29 @@ const server = http.createServer(async (req, res) => {
       if (rest.join('/') === 'ionbit-tx/reset-cursor' && req.method === 'POST') {
         return send(res, 200, await resetIonbitTxCursor(), startedAt);
       }
+      if (rest.join('/') === 'ionbit-customers/status' && req.method === 'GET') {
+        return send(res, 200, await getIonbitCustomersStatus(), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-customers/progress' && req.method === 'GET') {
+        return send(res, 200, getIonbitCustomersProgress(), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-customers/stop' && req.method === 'POST') {
+        return send(res, 200, requestIonbitCustomersStop(), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-customers/auto-backfill/start' && req.method === 'POST') {
+        const body = await readJson(req);
+        return send(res, 200, await startIonbitCustomersBackfill(body || {}), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-customers/auto-backfill/stop' && req.method === 'POST') {
+        return send(res, 200, stopIonbitCustomersBackfill(), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-customers/sync' && req.method === 'POST') {
+        const body = await readJson(req);
+        return send(res, 200, await syncIonbitCustomers(body || {}), startedAt);
+      }
+      if (rest.join('/') === 'ionbit-customers/reset-cursor' && req.method === 'POST') {
+        return send(res, 200, await resetIonbitCustomersCursor(), startedAt);
+      }
       if (rest.join('/') === 'website-outlets/preview' && req.method === 'GET') {
         return send(res, 200, await previewWebsiteOutlets(), startedAt);
       }
@@ -265,16 +289,19 @@ server.keepAliveTimeout = 65_000;
 await get('SELECT versi FROM skema'); // fail fast when main.js has not prepared the database
 let stopScheduler = () => {};
 let stopIonbitTxScheduler = () => {};
+let stopIonbitCustomersScheduler = () => {};
 server.listen(PORT, HOST, () => {
   console.log(`[clusters] data engine listening on http://${HOST}:${PORT}`);
   stopScheduler = startMoncsScheduler();
   stopIonbitTxScheduler = startIonbitTxScheduler();
+  stopIonbitCustomersScheduler = startIonbitCustomersScheduler();
   process.send?.({ type: 'ready', service: 'clusters' });
 });
 
 function shutdown() {
   stopScheduler();
   stopIonbitTxScheduler();
+  stopIonbitCustomersScheduler();
   server.close(async () => { await closeDb().catch(() => {}); process.exit(0); });
   setTimeout(() => process.exit(0), 3000).unref();
 }
