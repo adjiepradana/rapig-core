@@ -287,8 +287,8 @@ test('v11 database upgrades cleanly to v13 adding jabatan, role, unique nip inde
   await run('ALTER TABLE customer_services DROP COLUMN jabatan');
   await run('UPDATE skema SET versi = 11');
   await initDb();
-  assert.equal(SCHEMA_VERSION, 13);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 13);
+  assert.equal(SCHEMA_VERSION, 14);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 14);
   const cols = await all("SELECT column_name FROM information_schema.columns WHERE table_name = 'customer_services' AND column_name IN ('jabatan', 'role')");
   assert.equal(cols.length, 2);
   const resignTbl = await get("SELECT table_name FROM information_schema.tables WHERE table_name = 'karyawan_resign'");

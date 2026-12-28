@@ -52,7 +52,7 @@ test('upgradePolicies adds outlets policy for older policies.json', () => {
   assert.equal(upgraded.clusters.outlets.operatingHours.enabled, false);
   assert.deepEqual(upgraded.clusters.outlets.auth, ['apikey', 'jwt']);
   assert.equal(loadPolicies().clusters.outlets.enabled, true);
-  assert.equal(SCHEMA_VERSION, 13);
+  assert.equal(SCHEMA_VERSION, 14);
 });
 
 test('pullApi follows meta.current_page / meta.last_page and stops on last page', async () => {
@@ -181,7 +181,7 @@ test('v2 database upgrades cleanly to v5 and grants admin outlets + customer_ser
   await run('UPDATE skema SET versi = 2');
   await run("INSERT INTO admin_users (username, password_hash, role, scopes) VALUES ('oldadmin', 'x', 'admin', '[\"karyawan\",\"transactions\"]')");
   await initDb();
-  assert.equal((await get('SELECT versi FROM skema')).versi, 13);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 14);
   const scopes = JSON.parse((await get("SELECT scopes FROM admin_users WHERE username = 'oldadmin'")).scopes);
   assert.ok(scopes.includes('outlets'));
   assert.ok(scopes.includes('customer_services'));

@@ -198,6 +198,7 @@ test('a database of schema version 1 (one table, split by klaster) is upgraded i
       CREATE TABLE karyawan (klaster TEXT, id BIGINT, nip TEXT, nama_lengkap TEXT, divisi TEXT, jabatan TEXT, kategori_jabatan TEXT, cabang_toko TEXT, perusahaan TEXT,
         provinsi TEXT, kota TEXT, kecamatan TEXT, status_aktif SMALLINT, data_sensitif_enc TEXT, created_at TEXT, updated_at TEXT, PRIMARY KEY (klaster, id));
       CREATE INDEX idx_kr_nama ON karyawan (lower(nama_lengkap));
+      CREATE TABLE transaction_users (nama_user TEXT);
       CREATE VIEW frontoffice_employees AS SELECT * FROM karyawan WHERE klaster = 'frontoffice';
       INSERT INTO karyawan VALUES ('frontoffice', 1, 'A', 'Ani', NULL, 'Kasir', NULL, 'Toko', NULL, 'Tidak diketahui', 'K', 'C', 1, NULL, 't1', 't1'),
         ('backoffice', 1, 'B', 'Budi', 'IT', NULL, NULL, NULL, NULL, NULL, 'Depok', NULL, NULL, 'enc', 't1', 't1');`);
@@ -205,8 +206,10 @@ test('a database of schema version 1 (one table, split by klaster) is upgraded i
     const start = () => spawnSync(process.execPath, ['--input-type=module', '-e',
       "const { initDb, closeDb } = await import('./clusters/dbManager.js'); await initDb(); await closeDb();"],
     { cwd: new URL('..', import.meta.url).pathname, env: { ...process.env, DATABASE_URL: v1.url }, encoding: 'utf8' });
-    assert.equal(start().status, 0);
-    assert.equal(start().status, 0, 'the second start finds version 2');
+    const r1 = start();
+    assert.equal(r1.status, 0, r1.stderr);
+    const r2 = start();
+    assert.equal(r2.status, 0, `the second start finds version ${14}: ${r2.stderr}`);
     const rows = async (sql) => (await client.query({ text: sql, rowMode: 'array' })).rows;
     assert.deepEqual(await rows('SELECT id::int, nip, divisi, jabatan, provinsi, status_aktif FROM karyawan ORDER BY id'),
       [[1, 'A', null, 'Kasir', null, 1], [2, 'B', 'IT', null, null, 1]]);

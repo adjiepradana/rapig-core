@@ -3,7 +3,7 @@
 // automatically uses the transaction's connection, so repositories need not pass it around.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
-import { SCHEMA, OUTLETS, OUTLETS_MONCS_MIGRATION, MONCS_FOUNDATION, MONCS_PHASE2, MONCS_PHASE3, PRODUCTS, LMS, MONCS_IONBIT_VISITS, KARYAWAN_PROFIL_MIGRATION, IONBIT_TX_META, WEBSITE_OUTLETS, CS_ROLE_MIGRATION, KARYAWAN_RESIGN, SCHEMA_VERSION } from './schema.js';
+import { SCHEMA, OUTLETS, OUTLETS_MONCS_MIGRATION, MONCS_FOUNDATION, MONCS_PHASE2, MONCS_PHASE3, PRODUCTS, LMS, MONCS_IONBIT_VISITS, KARYAWAN_PROFIL_MIGRATION, IONBIT_TX_META, WEBSITE_OUTLETS, CS_ROLE_MIGRATION, KARYAWAN_RESIGN, TRIGRAM_MIGRATION, SCHEMA_VERSION } from './schema.js';
 import { upgradeFrom1 } from './mergeEmployees.js';
 
 // COUNT / SUM / BIGINT / NUMERIC as JS numbers: all amounts here are far below 2^53.
@@ -155,152 +155,27 @@ export async function initDb({ waitMs = 60_000 } = {}) {
     await run('CREATE TABLE IF NOT EXISTS skema (versi INTEGER NOT NULL)');
     const versi = (await get('SELECT versi FROM skema'))?.versi;
     if (versi === SCHEMA_VERSION) return;
-    if (versi === 1) {
-      await upgradeFrom1();
-      await current.getStore().client.query(OUTLETS);
-      await current.getStore().client.query(OUTLETS_MONCS_MIGRATION);
-      await current.getStore().client.query(MONCS_FOUNDATION);
-      await current.getStore().client.query(MONCS_PHASE2);
-      await current.getStore().client.query(MONCS_PHASE3);
-      await current.getStore().client.query(PRODUCTS);
-      await current.getStore().client.query(LMS);
-      await current.getStore().client.query(MONCS_IONBIT_VISITS);
-      await current.getStore().client.query(KARYAWAN_PROFIL_MIGRATION);
-      await current.getStore().client.query(IONBIT_TX_META);
-      await current.getStore().client.query(WEBSITE_OUTLETS);
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 2) {
-      await current.getStore().client.query(OUTLETS);
-      await current.getStore().client.query(OUTLETS_MONCS_MIGRATION);
-      await current.getStore().client.query(MONCS_FOUNDATION);
-      await current.getStore().client.query(MONCS_PHASE2);
-      await current.getStore().client.query(MONCS_PHASE3);
-      await current.getStore().client.query(PRODUCTS);
-      await current.getStore().client.query(LMS);
-      await current.getStore().client.query(MONCS_IONBIT_VISITS);
-      await current.getStore().client.query(KARYAWAN_PROFIL_MIGRATION);
-      await current.getStore().client.query(IONBIT_TX_META);
-      await current.getStore().client.query(WEBSITE_OUTLETS);
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 3) {
-      await current.getStore().client.query(OUTLETS_MONCS_MIGRATION);
-      await current.getStore().client.query(MONCS_FOUNDATION);
-      await current.getStore().client.query(MONCS_PHASE2);
-      await current.getStore().client.query(MONCS_PHASE3);
-      await current.getStore().client.query(PRODUCTS);
-      await current.getStore().client.query(LMS);
-      await current.getStore().client.query(MONCS_IONBIT_VISITS);
-      await current.getStore().client.query(KARYAWAN_PROFIL_MIGRATION);
-      await current.getStore().client.query(IONBIT_TX_META);
-      await current.getStore().client.query(WEBSITE_OUTLETS);
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 4) {
-      await current.getStore().client.query(MONCS_PHASE2);
-      await current.getStore().client.query(MONCS_PHASE3);
-      await current.getStore().client.query(PRODUCTS);
-      await current.getStore().client.query(LMS);
-      await current.getStore().client.query(MONCS_IONBIT_VISITS);
-      await current.getStore().client.query(KARYAWAN_PROFIL_MIGRATION);
-      await current.getStore().client.query(IONBIT_TX_META);
-      await current.getStore().client.query(WEBSITE_OUTLETS);
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 5) {
-      await current.getStore().client.query(MONCS_PHASE3);
-      await current.getStore().client.query(PRODUCTS);
-      await current.getStore().client.query(LMS);
-      await current.getStore().client.query(MONCS_IONBIT_VISITS);
-      await current.getStore().client.query(KARYAWAN_PROFIL_MIGRATION);
-      await current.getStore().client.query(IONBIT_TX_META);
-      await current.getStore().client.query(WEBSITE_OUTLETS);
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 6) {
-      await current.getStore().client.query(PRODUCTS);
-      await current.getStore().client.query(LMS);
-      await current.getStore().client.query(MONCS_IONBIT_VISITS);
-      await current.getStore().client.query(KARYAWAN_PROFIL_MIGRATION);
-      await current.getStore().client.query(IONBIT_TX_META);
-      await current.getStore().client.query(WEBSITE_OUTLETS);
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 7) {
-      await current.getStore().client.query(LMS);
-      await current.getStore().client.query(MONCS_IONBIT_VISITS);
-      await current.getStore().client.query(KARYAWAN_PROFIL_MIGRATION);
-      await current.getStore().client.query(IONBIT_TX_META);
-      await current.getStore().client.query(WEBSITE_OUTLETS);
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 8) {
-      await current.getStore().client.query(MONCS_IONBIT_VISITS);
-      await current.getStore().client.query(KARYAWAN_PROFIL_MIGRATION);
-      await current.getStore().client.query(IONBIT_TX_META);
-      await current.getStore().client.query(WEBSITE_OUTLETS);
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 9) {
-      await current.getStore().client.query(KARYAWAN_PROFIL_MIGRATION);
-      await current.getStore().client.query(IONBIT_TX_META);
-      await current.getStore().client.query(WEBSITE_OUTLETS);
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 10) {
-      await current.getStore().client.query(WEBSITE_OUTLETS);
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 11) {
-      await current.getStore().client.query(CS_ROLE_MIGRATION);
-      await current.getStore().client.query(KARYAWAN_RESIGN);
-      await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
-      await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
-      return;
-    }
-    if (versi === 12) {
-      await current.getStore().client.query(KARYAWAN_RESIGN);
+    if (versi >= 1 && versi < SCHEMA_VERSION) {
+      const steps = [
+        [2, () => upgradeFrom1()],
+        [3, () => current.getStore().client.query(OUTLETS)],
+        [4, () => current.getStore().client.query(OUTLETS_MONCS_MIGRATION)],
+        [4, () => current.getStore().client.query(MONCS_FOUNDATION)],
+        [5, () => current.getStore().client.query(MONCS_PHASE2)],
+        [6, () => current.getStore().client.query(MONCS_PHASE3)],
+        [7, () => current.getStore().client.query(PRODUCTS)],
+        [8, () => current.getStore().client.query(LMS)],
+        [9, () => current.getStore().client.query(MONCS_IONBIT_VISITS)],
+        [10, () => current.getStore().client.query(KARYAWAN_PROFIL_MIGRATION)],
+        [10, () => current.getStore().client.query(IONBIT_TX_META)],
+        [11, () => current.getStore().client.query(WEBSITE_OUTLETS)],
+        [12, () => current.getStore().client.query(CS_ROLE_MIGRATION)],
+        [13, () => current.getStore().client.query(KARYAWAN_RESIGN)],
+        [14, () => current.getStore().client.query(TRIGRAM_MIGRATION)],
+      ];
+      for (const [targetVersion, apply] of steps) {
+        if (versi < targetVersion) await apply();
+      }
       await grantAdminScopes(['outlets', 'customer_services', 'monitoring_cs', 'products', 'lms']);
       await run('UPDATE skema SET versi = ?', [SCHEMA_VERSION]);
       return;

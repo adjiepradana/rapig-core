@@ -157,8 +157,14 @@ test('v6 database upgrades cleanly to v7 and grants admin products scope', async
   await run('UPDATE skema SET versi = 6');
   await run("INSERT INTO admin_users (username, password_hash, role, scopes) VALUES ('v6admin', 'x', 'admin', '[\"karyawan\",\"transactions\",\"outlets\",\"customer_services\",\"monitoring_cs\"]')");
   await initDb();
-  assert.equal(SCHEMA_VERSION, 13);
-  assert.equal((await get('SELECT versi FROM skema')).versi, 13);
+  assert.equal(SCHEMA_VERSION, 14);
+  assert.equal((await get('SELECT versi FROM skema')).versi, 14);
+  const trgm = await get("SELECT extname FROM pg_extension WHERE extname = 'pg_trgm'");
+  assert.equal(trgm?.extname, 'pg_trgm');
+  const idx = await get("SELECT indexname FROM pg_indexes WHERE indexname = 'idx_tu_nama_trgm'");
+  assert.equal(idx?.indexname, 'idx_tu_nama_trgm');
+  const itmIdx = await get("SELECT indexname FROM pg_indexes WHERE indexname = 'idx_itm_customer_name_trgm'");
+  assert.equal(itmIdx?.indexname, 'idx_itm_customer_name_trgm');
   const scopes = JSON.parse((await get("SELECT scopes FROM admin_users WHERE username = 'v6admin'")).scopes);
   assert.ok(scopes.includes('products'));
   assert.equal((await all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'products'")).length, 1);

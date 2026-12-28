@@ -4,7 +4,7 @@
 const TIME = 'TEXT COLLATE "C"';
 const NOW = `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
-export const SCHEMA_VERSION = 13; // changes need a step in initDb()
+export const SCHEMA_VERSION = 14; // changes need a step in initDb()
 
 /* ------------------------------------------------------------------ accounts, API keys, logs */
 
@@ -699,4 +699,55 @@ export const KARYAWAN_RESIGN = `
   CREATE INDEX IF NOT EXISTS idx_krr_karyawan_id ON karyawan_resign (karyawan_id);
 `;
 
-export const SCHEMA = [CONTROL, KARYAWAN, TRANSACTIONS, ROLLUPS, OUTLETS, MONCS_FOUNDATION, MONCS_PHASE2, MONCS_PHASE3, PRODUCTS, LMS, MONCS_IONBIT_VISITS, IONBIT_TX_META, WEBSITE_OUTLETS, KARYAWAN_RESIGN].join('\n');
+export const TRIGRAM_MIGRATION = `
+  CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+  -- Nasabah & Riwayat Transaksi (tabel besar — target utama)
+  CREATE INDEX IF NOT EXISTS idx_tu_nama_trgm ON transaction_users USING gin (nama_user gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_itm_code_trgm ON ionbit_transaction_meta USING gin (transaction_code gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_itm_customer_name_trgm ON ionbit_transaction_meta USING gin (customer_name gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_itm_product_name_trgm ON ionbit_transaction_meta USING gin (product_name gin_trgm_ops);
+
+  -- Karyawan & Karyawan Resign
+  CREATE INDEX IF NOT EXISTS idx_kr_nama_trgm ON karyawan USING gin (nama_lengkap gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_kr_nip_trgm ON karyawan USING gin (nip gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_kr_divisi_trgm ON karyawan USING gin (divisi gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_kr_jabatan_trgm ON karyawan USING gin (jabatan gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_kr_kategori_trgm ON karyawan USING gin (kategori_jabatan gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_kr_cabang_trgm ON karyawan USING gin (cabang_toko gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_kr_perusahaan_trgm ON karyawan USING gin (perusahaan gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_kr_provinsi_trgm ON karyawan USING gin (provinsi gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_kr_kota_trgm ON karyawan USING gin (kota gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_kr_kecamatan_trgm ON karyawan USING gin (kecamatan gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_krr_nama_trgm ON karyawan_resign USING gin (nama_lengkap gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_krr_nip_trgm ON karyawan_resign USING gin (nip gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_krr_alasan_trgm ON karyawan_resign USING gin (alasan_resign gin_trgm_ops);
+
+  -- Customer Services
+  CREATE INDEX IF NOT EXISTS idx_cs_name_trgm ON customer_services USING gin (name gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_cs_email_trgm ON customer_services USING gin (email gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_cs_nip_trgm ON customer_services USING gin (nip gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_cs_outlet_name_trgm ON customer_services USING gin (outlet_name gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_cs_jabatan_trgm ON customer_services USING gin (jabatan gin_trgm_ops);
+
+  -- Produk, Outlet & Website Outlet
+  CREATE INDEX IF NOT EXISTS idx_products_name_trgm ON products USING gin (name gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_products_sku_trgm ON products USING gin (sku gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_outlets_name_trgm ON outlets USING gin (name gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_outlets_phone_trgm ON outlets USING gin (phone gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_outlets_address_trgm ON outlets USING gin (address gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_wo_nama_trgm ON website_outlets USING gin (nama_outlet gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_wo_alamat_trgm ON website_outlets USING gin (alamat gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_wo_hp_trgm ON website_outlets USING gin (hp_whatsapp gin_trgm_ops);
+
+  -- LMS & Monitoring CS
+  CREATE INDEX IF NOT EXISTS idx_lms_tx_code_trgm ON lms_transactions USING gin (transaction_code gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_lms_tx_customer_name_trgm ON lms_transactions USING gin (customer_name gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_lms_tx_cs_name_trgm ON lms_transactions USING gin (cs_name gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_mc_name_trgm ON moncs_customers USING gin (name gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_mgr_name_trgm ON moncs_google_reviews USING gin (name gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_mv_number_trgm ON moncs_visits USING gin (number gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_mv_customer_name_trgm ON moncs_visits USING gin (customer_name gin_trgm_ops);
+`;
+
+export const SCHEMA = [CONTROL, KARYAWAN, TRANSACTIONS, ROLLUPS, OUTLETS, MONCS_FOUNDATION, MONCS_PHASE2, MONCS_PHASE3, PRODUCTS, LMS, MONCS_IONBIT_VISITS, IONBIT_TX_META, WEBSITE_OUTLETS, KARYAWAN_RESIGN, TRIGRAM_MIGRATION].join('\n');
