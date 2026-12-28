@@ -475,46 +475,54 @@ async function queueCallStats(actor) {
   );
 }
 
-async function combinedAnalytics(actor) {
-  const cutoffs = await all('SELECT crm_outlet_id, moncs_started_at FROM branch_cutoffs ORDER BY crm_outlet_id ASC');
-  const scopeFilter = actor.cabang ? actor.cabang.toLowerCase() : null;
+const COMBINED_CACHE_TTL_MS = Math.max(Number(process.env.MONCS_COMBINED_CACHE_TTL_MS ?? 300_000) || 0, 0);
+const combinedCache = new Map(); // scopeKey -> { expiresAt, value, pending }
 
-  const ionbitRows = await all(
-    `SELECT o.external_id AS crm_outlet_id,
-            COALESCE(MIN(o.name), MIN(u.cabang_toko), '(tanpa cabang)') AS name,
-            lower(COALESCE(u.cabang_toko, '')) AS cabang_key,
-            bc.moncs_started_at AS cutoff_at,
-            COUNT(*) FILTER (WHERE t.jenis_aktivitas = 'JUAL_EMAS') AS jual_count,
-            COALESCE(SUM(t.nominal) FILTER (WHERE t.jenis_aktivitas = 'JUAL_EMAS'), 0) AS jual_nominal,
-            COUNT(*) FILTER (WHERE t.jenis_aktivitas = 'BELI_EMAS') AS beli_count,
-            COALESCE(SUM(t.nominal) FILTER (WHERE t.jenis_aktivitas = 'BELI_EMAS'), 0) AS beli_nominal
-     FROM gold_transactions t
-     JOIN transaction_users u ON u.id = t.user_id
-     LEFT JOIN outlets o ON lower(o.name) = lower(u.cabang_toko)
-     LEFT JOIN branch_cutoffs bc ON bc.crm_outlet_id = o.external_id
-     WHERE t.jenis_aktivitas IN ('JUAL_EMAS', 'BELI_EMAS')
-       AND (bc.moncs_started_at IS NULL OR t.waktu_transaksi < bc.moncs_started_at)
-       ${scopeFilter ? 'AND lower(u.cabang_toko) = :scope' : ''}
-     GROUP BY o.external_id, lower(COALESCE(u.cabang_toko, '')), bc.moncs_started_at`,
-    scopeFilter ? { scope: scopeFilter } : {},
-  );
-  const moncsRows = await all(
-    `SELECT mv.crm_outlet_id,
-            COALESCE(MIN(mv.branch_json->>'name'), '(tanpa cabang)') AS name,
-            lower(COALESCE(mv.branch_json->>'name', '')) AS cabang_key,
-            bc.moncs_started_at AS cutoff_at,
-            COUNT(*) FILTER (WHERE mv.transaction_type IN ('jual', 'tukar')) AS jual_count,
-            COALESCE(SUM(mv.nota_total) FILTER (WHERE mv.transaction_type IN ('jual', 'tukar')), 0) AS jual_nominal,
-            COUNT(*) FILTER (WHERE mv.transaction_type = 'beli') AS beli_count,
-            COALESCE(SUM(mv.nota_total) FILTER (WHERE mv.transaction_type = 'beli'), 0) AS beli_nominal
-     FROM moncs_visits mv
-     LEFT JOIN branch_cutoffs bc ON bc.crm_outlet_id = mv.crm_outlet_id
-     WHERE mv.outcome = 'sold' AND mv.invalidation_json IS NULL
-       AND (bc.moncs_started_at IS NULL OR mv.moncs_created_at >= bc.moncs_started_at)
-       ${scopeFilter ? "AND lower(COALESCE(mv.branch_json->>'name', '')) = :scope" : ''}
-     GROUP BY mv.crm_outlet_id, lower(COALESCE(mv.branch_json->>'name', '')), bc.moncs_started_at`,
-    scopeFilter ? { scope: scopeFilter } : {},
-  );
+/** Clears cached combinedAnalytics results (call after MonCS sync, cutoff edits, imports, or clears). */
+export function invalidateCombinedAnalyticsCache() {
+  combinedCache.clear();
+}
+
+async function computeCombinedAnalytics(scopeFilter) {
+  const [cutoffs, ionbitRows, moncsRows] = await Promise.all([
+    all('SELECT crm_outlet_id, moncs_started_at FROM branch_cutoffs ORDER BY crm_outlet_id ASC'),
+    all(
+      `SELECT o.external_id AS crm_outlet_id,
+              COALESCE(MIN(o.name), MIN(u.cabang_toko), '(tanpa cabang)') AS name,
+              lower(COALESCE(u.cabang_toko, '')) AS cabang_key,
+              bc.moncs_started_at AS cutoff_at,
+              COUNT(*) FILTER (WHERE t.jenis_aktivitas = 'JUAL_EMAS') AS jual_count,
+              COALESCE(SUM(t.nominal) FILTER (WHERE t.jenis_aktivitas = 'JUAL_EMAS'), 0) AS jual_nominal,
+              COUNT(*) FILTER (WHERE t.jenis_aktivitas = 'BELI_EMAS') AS beli_count,
+              COALESCE(SUM(t.nominal) FILTER (WHERE t.jenis_aktivitas = 'BELI_EMAS'), 0) AS beli_nominal
+       FROM gold_transactions t
+       JOIN transaction_users u ON u.id = t.user_id
+       LEFT JOIN outlets o ON lower(o.name) = lower(u.cabang_toko)
+       LEFT JOIN branch_cutoffs bc ON bc.crm_outlet_id = o.external_id
+       WHERE t.jenis_aktivitas IN ('JUAL_EMAS', 'BELI_EMAS')
+         AND (bc.moncs_started_at IS NULL OR t.waktu_transaksi < bc.moncs_started_at)
+         ${scopeFilter ? 'AND lower(u.cabang_toko) = :scope' : ''}
+       GROUP BY o.external_id, lower(COALESCE(u.cabang_toko, '')), bc.moncs_started_at`,
+      scopeFilter ? { scope: scopeFilter } : {},
+    ),
+    all(
+      `SELECT mv.crm_outlet_id,
+              COALESCE(MIN(mv.branch_json->>'name'), '(tanpa cabang)') AS name,
+              lower(COALESCE(mv.branch_json->>'name', '')) AS cabang_key,
+              bc.moncs_started_at AS cutoff_at,
+              COUNT(*) FILTER (WHERE mv.transaction_type IN ('jual', 'tukar')) AS jual_count,
+              COALESCE(SUM(mv.nota_total) FILTER (WHERE mv.transaction_type IN ('jual', 'tukar')), 0) AS jual_nominal,
+              COUNT(*) FILTER (WHERE mv.transaction_type = 'beli') AS beli_count,
+              COALESCE(SUM(mv.nota_total) FILTER (WHERE mv.transaction_type = 'beli'), 0) AS beli_nominal
+       FROM moncs_visits mv
+       LEFT JOIN branch_cutoffs bc ON bc.crm_outlet_id = mv.crm_outlet_id
+       WHERE mv.outcome = 'sold' AND mv.invalidation_json IS NULL
+         AND (bc.moncs_started_at IS NULL OR mv.moncs_created_at >= bc.moncs_started_at)
+         ${scopeFilter ? "AND lower(COALESCE(mv.branch_json->>'name', '')) = :scope" : ''}
+       GROUP BY mv.crm_outlet_id, lower(COALESCE(mv.branch_json->>'name', '')), bc.moncs_started_at`,
+      scopeFilter ? { scope: scopeFilter } : {},
+    ),
+  ]);
 
   const buckets = new Map();
   const slot = (key, name, crmOutletId = null, cutoff = null) => {
@@ -579,6 +587,25 @@ async function combinedAnalytics(actor) {
   });
 
   return { totals, cutoffsConfigured: cutoffs.length, branches };
+}
+
+async function combinedAnalytics(actor) {
+  const scopeFilter = actor.cabang ? actor.cabang.toLowerCase() : null;
+  if (COMBINED_CACHE_TTL_MS <= 0) return computeCombinedAnalytics(scopeFilter);
+  const key = scopeFilter ?? '__all__';
+  const now = Date.now();
+  const hit = combinedCache.get(key);
+  if (hit && hit.value && now < hit.expiresAt) return hit.value;
+  if (hit && hit.pending) return hit.pending;
+  const pending = computeCombinedAnalytics(scopeFilter).then((value) => {
+    combinedCache.set(key, { value, expiresAt: Date.now() + COMBINED_CACHE_TTL_MS, pending: null });
+    return value;
+  }).catch((err) => {
+    if (combinedCache.get(key)?.pending === pending) combinedCache.delete(key);
+    throw err;
+  });
+  combinedCache.set(key, { value: hit?.value ?? null, expiresAt: hit?.expiresAt ?? 0, pending });
+  return pending;
 }
 
 function presentIonbitVisit(row, reveal) {

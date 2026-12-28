@@ -91,9 +91,15 @@ function actorFrom(req) {
   };
 }
 
-async function analyticsSummary() {
-  const kr = await karyawan.summary();
-  const tx = await transactions.summary();
+const ANALYTICS_CACHE_TTL_MS = Math.max(Number(process.env.ANALYTICS_CACHE_TTL_MS ?? 60_000) || 0, 0);
+let analyticsCache = { value: null, expiresAt: 0, pending: null };
+
+function invalidateAnalyticsCache() {
+  analyticsCache = { value: null, expiresAt: 0, pending: null };
+}
+
+async function computeAnalyticsSummary() {
+  const [kr, tx] = await Promise.all([karyawan.summary(), transactions.summary()]);
   // Merge the regional figures of employees and customers.
   const wilayah = new Map();
   const slot = (p) => wilayah.get(p) ?? wilayah.set(p, { provinsi: p, karyawan: 0, nasabah: 0, jual: 0, beli: 0, daftar: 0, nominal: 0 }).get(p);
@@ -104,6 +110,22 @@ async function analyticsSummary() {
     clusters: { karyawan: kr, transactions: tx },
     wilayah: [...wilayah.values()].sort((a, b) => b.nominal - a.nominal || b.karyawan - a.karyawan),
   };
+}
+
+async function analyticsSummary() {
+  if (ANALYTICS_CACHE_TTL_MS <= 0) return computeAnalyticsSummary();
+  const now = Date.now();
+  if (analyticsCache.value && now < analyticsCache.expiresAt) return analyticsCache.value;
+  if (analyticsCache.pending) return analyticsCache.pending;
+  const pending = computeAnalyticsSummary().then((value) => {
+    analyticsCache = { value, expiresAt: Date.now() + ANALYTICS_CACHE_TTL_MS, pending: null };
+    return value;
+  }).catch((err) => {
+    if (analyticsCache.pending === pending) analyticsCache = { value: null, expiresAt: 0, pending: null };
+    throw err;
+  });
+  analyticsCache.pending = pending;
+  return pending;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -127,24 +149,35 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, await exportData(url.searchParams.get('dataset'), { sensitive: url.searchParams.get('sensitive') === '1' }), startedAt);
       }
       if (rest.join('/') === 'clear' && req.method === 'POST') {
-        return send(res, 200, await clearData(url.searchParams.get('dataset'), {
+        const out = await clearData(url.searchParams.get('dataset'), {
           dryRun: url.searchParams.get('dry') === '1',
           backup: url.searchParams.get('backup') !== '0',
           actor: actorFrom(req),
           requestId: req.headers['x-request-id'] || `clear-${Date.now()}`,
-        }), startedAt);
+        });
+        if (url.searchParams.get('dry') !== '1') {
+          invalidateAnalyticsCache();
+          monitoring_cs.invalidateCombinedAnalyticsCache();
+        }
+        return send(res, 200, out, startedAt);
       }
       if (rest.join('/') === 'import' && req.method === 'POST') {
         const buffer = await readRaw(req, MAX_IMPORT_BYTES);
         let mapping = null;
         try { mapping = JSON.parse(url.searchParams.get('map') || 'null'); } catch { throw new HttpError(400, 'INVALID_MAPPING', 'map must be JSON'); }
-        return send(res, 200, await runImport(buffer, {
+        const commit = url.searchParams.get('commit') === '1';
+        const out = await runImport(buffer, {
           mapping,
           target: url.searchParams.get('target') || null,
-          commit: url.searchParams.get('commit') === '1',
+          commit,
           actor: actorFrom(req),
           requestId: req.headers['x-request-id'] || `import-${Date.now()}`,
-        }), startedAt);
+        });
+        if (commit) {
+          invalidateAnalyticsCache();
+          monitoring_cs.invalidateCombinedAnalyticsCache();
+        }
+        return send(res, 200, out, startedAt);
       }
       if (rest.join('/') === 'moncs/status' && req.method === 'GET') {
         return send(res, 200, await getSyncStatus(), startedAt);
@@ -155,7 +188,9 @@ const server = http.createServer(async (req, res) => {
       if (rest.join('/') === 'moncs/sync' && req.method === 'POST') {
         const body = await readJson(req);
         const resource = String(body?.resource || url.searchParams.get('resource') || 'branches');
-        return send(res, 200, await runMoncsSync(resource), startedAt);
+        const out = await runMoncsSync(resource);
+        monitoring_cs.invalidateCombinedAnalyticsCache();
+        return send(res, 200, out, startedAt);
       }
       if (rest.join('/') === 'moncs/reset-cursor' && req.method === 'POST') {
         const body = await readJson(req);
@@ -167,7 +202,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (rest.join('/') === 'moncs/cutoffs' && req.method === 'POST') {
         const body = await readJson(req);
-        return send(res, 200, { data: await upsertCutoff(body || {}) }, startedAt);
+        const out = await upsertCutoff(body || {});
+        monitoring_cs.invalidateCombinedAnalyticsCache();
+        return send(res, 200, { data: out }, startedAt);
       }
       if (rest[0] === 'compat' && rest[1] === 'v1') {
         return send(res, 200, await compatV1.handle({ method: req.method, segments: rest.slice(2), query: url.searchParams }), startedAt);
@@ -223,7 +260,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (rest.join('/') === 'ionbit-customers/sync' && req.method === 'POST') {
         const body = await readJson(req);
-        return send(res, 200, await syncIonbitCustomers(body || {}), startedAt);
+        const out = await syncIonbitCustomers(body || {});
+        if (out.inserted > 0) invalidateAnalyticsCache();
+        return send(res, 200, out, startedAt);
       }
       if (rest.join('/') === 'ionbit-customers/reset-cursor' && req.method === 'POST') {
         return send(res, 200, await resetIonbitCustomersCursor(), startedAt);
@@ -238,7 +277,9 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, await getStaffCsStatus(), startedAt);
       }
       if (rest.join('/') === 'staff-cs/sync' && req.method === 'POST') {
-        return send(res, 200, await syncCsFromStaffApi({ actor: actorFrom(req) }), startedAt);
+        const out = await syncCsFromStaffApi({ actor: actorFrom(req) });
+        invalidateAnalyticsCache();
+        return send(res, 200, out, startedAt);
       }
       if (rest.join('/') === 'staff-cs/sync-local' && req.method === 'POST') {
         return send(res, 200, await syncCsFromKaryawan(), startedAt);
@@ -252,6 +293,7 @@ const server = http.createServer(async (req, res) => {
       if (rest[0] === 'moncs' && rest[1] === 'cutoffs' && rest[2] && req.method === 'DELETE') {
         const ok = await deleteCutoff(rest[2]);
         if (!ok) throw new HttpError(404, 'NOT_FOUND', 'cutoff not found');
+        monitoring_cs.invalidateCombinedAnalyticsCache();
         return send(res, 200, { deleted: rest[2] }, startedAt);
       }
       throw new HttpError(404, 'NOT_FOUND', 'route not found');
@@ -269,7 +311,17 @@ const server = http.createServer(async (req, res) => {
       actor: actorFrom(req),
       requestId: req.headers['x-request-id'] || null,
     });
-    if (result && typeof result.status === 'number' && 'body' in result) return send(res, result.status, result.body, startedAt);
+    if (result && typeof result.status === 'number' && 'body' in result) {
+      if (req.method !== 'GET' && (head === 'karyawan' || head === 'transactions')) {
+        invalidateAnalyticsCache();
+        if (head === 'transactions') monitoring_cs.invalidateCombinedAnalyticsCache();
+      }
+      return send(res, result.status, result.body, startedAt);
+    }
+    if (req.method !== 'GET' && (head === 'karyawan' || head === 'transactions')) {
+      invalidateAnalyticsCache();
+      if (head === 'transactions') monitoring_cs.invalidateCombinedAnalyticsCache();
+    }
     send(res, 200, result, startedAt);
   } catch (err) {
     if (err instanceof HttpError) {

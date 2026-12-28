@@ -82,11 +82,12 @@ process.on('message', (msg) => {
 });
 
 // Push gold-transaction analytics periodically while someone is watching.
+const ANALYTICS_BROADCAST_MS = Math.max(Number(process.env.ANALYTICS_BROADCAST_MS) || 60_000, 15_000);
 setInterval(async () => {
   if (!sseClients.size) return;
   try { broadcast('analytics', await clusterFetch('GET', '/internal/analytics/summary')); }
   catch (err) { broadcast('analytics-error', { message: err.message }); }
-}, 5000).unref();
+}, ANALYTICS_BROADCAST_MS).unref();
 setInterval(() => { for (const res of sseClients) res.write(': ping\n\n'); }, 15000).unref();
 // A live stream must not outlive its session.
 setInterval(async () => {

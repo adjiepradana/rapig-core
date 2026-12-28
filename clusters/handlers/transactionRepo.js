@@ -321,10 +321,10 @@ async function createRecord(body, actor, requestId) {
 async function stats(actor) {
   const params = actor?.cabang ? { cabang: actor.cabang } : {};
   const own = actor?.cabang ? 'WHERE cabang = :cabang' : '';
-  return {
-    byAktivitas: await all(`SELECT jenis AS key, SUM(n) AS count, ROUND(SUM(gramasi), 4) AS gramasi, SUM(nominal) AS nominal
-                            FROM rollup_ledger ${own} GROUP BY jenis HAVING SUM(n) > 0 ORDER BY jenis`, params),
-    byProvinsi: await all(`
+  const [byAktivitas, byProvinsi] = await Promise.all([
+    all(`SELECT jenis AS key, SUM(n) AS count, ROUND(SUM(gramasi), 4) AS gramasi, SUM(nominal) AS nominal
+         FROM rollup_ledger ${own} GROUP BY jenis HAVING SUM(n) > 0 ORDER BY jenis`, params),
+    all(`
       SELECT u.provinsi AS key, u.users, COALESCE(t.jual, 0) AS jual, COALESCE(t.beli, 0) AS beli,
              COALESCE(t.daftar, 0) AS daftar, COALESCE(t.gramasi, 0) AS gramasi, COALESCE(t.nominal, 0) AS nominal
       FROM (SELECT provinsi, SUM(users) AS users FROM rollup_users ${own} GROUP BY provinsi HAVING SUM(users) > 0) u
@@ -334,7 +334,8 @@ async function stats(actor) {
                         ROUND(SUM(gramasi), 4) AS gramasi, SUM(nominal) AS nominal
                  FROM rollup_ledger ${own} GROUP BY provinsi) t ON t.provinsi = u.provinsi
       ORDER BY nominal DESC, key`, params),
-  };
+  ]);
+  return { byAktivitas, byProvinsi };
 }
 
 export async function handle({ method, segments, query, body, actor, requestId }) {
@@ -380,15 +381,23 @@ export async function handle({ method, segments, query, body, actor, requestId }
 
 export async function summary() {
   const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+  const [totalUsersRow, totalRecordsRow, usersByStatus, st, last24h, recent] = await Promise.all([
+    get('SELECT COALESCE(SUM(users), 0) AS n FROM rollup_users'),
+    get('SELECT COALESCE(SUM(n), 0) AS n FROM rollup_ledger'),
+    get(`SELECT COALESCE(SUM(status_jual), 0) AS pernah_jual, COALESCE(SUM(status_beli), 0) AS pernah_beli,
+                COUNT(*) FILTER (WHERE status_jual = 0 AND status_beli = 0) AS hanya_daftar FROM transaction_users`),
+    stats(),
+    all(`SELECT jenis_aktivitas AS key, COUNT(*) AS count, SUM(nominal) AS nominal FROM gold_transactions
+         WHERE waktu_transaksi >= ? GROUP BY jenis_aktivitas`, [yesterday]),
+    all(`SELECT t.id, u.nama_user, u.kota_kabupaten, t.jenis_aktivitas, t.gramasi, t.nominal, t.waktu_transaksi
+         FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id ORDER BY t.id DESC LIMIT 10`),
+  ]);
   return {
-    totalUsers: (await get('SELECT COALESCE(SUM(users), 0) AS n FROM rollup_users')).n,
-    totalRecords: (await get('SELECT COALESCE(SUM(n), 0) AS n FROM rollup_ledger')).n,
-    usersByStatus: await get(`SELECT COALESCE(SUM(status_jual), 0) AS pernah_jual, COALESCE(SUM(status_beli), 0) AS pernah_beli,
-                              COUNT(*) FILTER (WHERE status_jual = 0 AND status_beli = 0) AS hanya_daftar FROM transaction_users`),
-    ...await stats(),
-    last24h: await all(`SELECT jenis_aktivitas AS key, COUNT(*) AS count, SUM(nominal) AS nominal FROM gold_transactions
-                        WHERE waktu_transaksi >= ? GROUP BY jenis_aktivitas`, [yesterday]),
-    recent: await all(`SELECT t.id, u.nama_user, u.kota_kabupaten, t.jenis_aktivitas, t.gramasi, t.nominal, t.waktu_transaksi
-                       FROM gold_transactions t JOIN transaction_users u ON u.id = t.user_id ORDER BY t.id DESC LIMIT 10`),
+    totalUsers: totalUsersRow.n,
+    totalRecords: totalRecordsRow.n,
+    usersByStatus,
+    ...st,
+    last24h,
+    recent,
   };
 }

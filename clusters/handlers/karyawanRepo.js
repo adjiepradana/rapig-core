@@ -356,13 +356,21 @@ export async function handle({ method, segments, query, body, actor }) {
 export async function summary() {
   const group = (col) => all(`SELECT ${col} AS key, COUNT(*) AS total, SUM(status_aktif) AS aktif FROM karyawan
                               WHERE ${col} IS NOT NULL GROUP BY 1 ORDER BY total DESC, key`);
+  const [totals, byDivisi, byJabatan, byCabang, byKotaAll, byProvinsi] = await Promise.all([
+    get(`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status_aktif = 1) AS aktif,
+                COUNT(DISTINCT cabang_toko) AS "cabangCount" FROM karyawan`),
+    group('divisi'),
+    group('jabatan'),
+    group('cabang_toko'),
+    group('kota'),
+    all("SELECT COALESCE(provinsi, 'Tidak diketahui') AS key, COUNT(*) AS total FROM karyawan GROUP BY 1 ORDER BY total DESC, key"),
+  ]);
   return {
-    ...await get(`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status_aktif = 1) AS aktif,
-                  COUNT(DISTINCT cabang_toko) AS "cabangCount" FROM karyawan`),
-    byDivisi: await group('divisi'),
-    byJabatan: await group('jabatan'),
-    byCabang: await group('cabang_toko'),
-    byKota: (await group('kota')).slice(0, 25),
-    byProvinsi: await all("SELECT COALESCE(provinsi, 'Tidak diketahui') AS key, COUNT(*) AS total FROM karyawan GROUP BY 1 ORDER BY total DESC, key"),
+    ...totals,
+    byDivisi,
+    byJabatan,
+    byCabang,
+    byKota: byKotaAll.slice(0, 25),
+    byProvinsi,
   };
 }

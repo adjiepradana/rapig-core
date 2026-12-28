@@ -132,11 +132,20 @@ test('combined analytics applies branch_cutoffs to avoid double-counting and sep
     ('v-inv', '12', '{"name":"Outlet A"}', 'jual', 'sold', '{"reason":"salah"}', 8888888, '2026-12-04T05:00:00.000Z')`);
 
   await upsertCutoff({ crm_outlet_id: '12', moncs_started_at: '2026-12-01T00:00:00.000Z' });
+  moncsRepo.invalidateCombinedAnalyticsCache();
   const comb = await call(moncsRepo, 'GET', 'analytics/combined', undefined, '', apiKeyActor);
   assert.equal(comb.totals.ionbit_jual_nominal, 1000000); // post-cutoff Ionbit excluded!
   assert.equal(comb.totals.moncs_jual_nominal, 2000000);  // pre-cutoff & invalidated excluded!
   assert.equal(comb.totals.total_jual_nominal, 3000000);
   assert.equal(comb.totals.total_beli_nominal, 3000000);
+
+  // Repeated call returns cached reference until invalidated.
+  const combCached = await call(moncsRepo, 'GET', 'analytics/combined', undefined, '', apiKeyActor);
+  assert.equal(combCached, comb);
+  moncsRepo.invalidateCombinedAnalyticsCache();
+  const combFresh = await call(moncsRepo, 'GET', 'analytics/combined', undefined, '', apiKeyActor);
+  assert.notEqual(combFresh, comb);
+  assert.equal(combFresh.totals.total_jual_nominal, 3000000);
 
   // Scheduler is a safe no-op when MONITORING_CS_SYNC_ENABLED=0.
   const stop = startMoncsScheduler();
