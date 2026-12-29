@@ -110,3 +110,40 @@ test('credentials are rejected before any body is read', async () => {
   await assert.rejects(identify({ ...none, headers: { 'x-api-key': 'rek_abcdefgh_' + 'x'.repeat(30) } }), { code: 'INVALID_API_KEY' });
   await assert.rejects(identify({ ...none, headers: { authorization: 'Bearer garbage' } }), { status: 401 });
 });
+
+test('API key cache avoids repeated DB queries and clears on invalidation', async () => {
+  const { createApiKey, revokeApiKey } = await import('../shared/controlStore.js');
+  const { invalidateApiKeyCache } = await import('../gateway/middlewares/security.js');
+  const pg = (await import('pg')).default;
+  const created = await createApiKey({ label: 'cache-test', scopes: ['karyawan'] });
+  const req = { headers: { 'x-api-key': created.apiKey }, method: 'GET', url: '/api/karyawan' };
+
+  let selects = 0;
+  const origQuery = pg.Client.prototype.query;
+  pg.Client.prototype.query = function (q, ...rest) {
+    if (String(q?.text ?? q).includes('FROM api_keys')) selects++;
+    return origQuery.call(this, q, ...rest);
+  };
+  try {
+    invalidateApiKeyCache();
+    await identify(req);
+    assert.equal(selects, 1, 'first call loads key from DB');
+    await identify(req);
+    await identify(req);
+    assert.equal(selects, 1, 'subsequent calls hit 30s in-memory cache');
+
+    await revokeApiKey(created.id);
+    invalidateApiKeyCache(created.keyId);
+    await assert.rejects(identify(req), { code: 'INVALID_API_KEY' });
+    assert.equal(selects, 2, 'invalidation forces fresh lookup after revoke');
+  } finally {
+    pg.Client.prototype.query = origQuery;
+  }
+});
+
+test('PostgreSQL pool enforces default statement_timeout and idle_in_transaction_session_timeout', async () => {
+  const [st] = await all('SHOW statement_timeout');
+  const [it] = await all('SHOW idle_in_transaction_session_timeout');
+  assert.equal(st.statement_timeout, '30s');
+  assert.equal(it.idle_in_transaction_session_timeout, '1min');
+});

@@ -16,7 +16,6 @@ import { loadPolicies, savePolicies, CLUSTERS } from '../shared/policies.js';
 import {
   createApiKey, listApiKeys, revokeApiKey, createUser, listUsers, setUserDisabled, setPassword, adminAudit,
 } from '../shared/controlStore.js';
-import { toCsv } from '../shared/csv.js';
 import { pullApi, PullError } from './apiPull.js';
 import { sessionAlive, revokeSession } from '../shared/sessions.js';
 import { SlidingWindowLimiter } from '../gateway/middlewares/rateLimiter.js';
@@ -268,6 +267,7 @@ async function api(req, res, path, query, user) {
     if (b && c === 'revoke' && M === 'POST') {
       const ok = await revokeApiKey(Number(b));
       if (!ok) throw new ApiError(404, 'key not found or already revoked');
+      process.send?.({ type: 'apikey:invalidate' });
       await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'API_KEY_REVOKE', detail: { id: Number(b) } });
       return sendJson(res, 200, { ok: true });
     }
@@ -320,22 +320,55 @@ async function api(req, res, path, query, user) {
     return sendJson(res, 200, out);
   }
 
-  // Download: ?dataset=karyawan|nasabah|transaksi|semua&format=csv|json[&sensitive=1]
+  // Streaming download: ?dataset=karyawan|nasabah|transaksi|semua&format=csv|json[&sensitive=1]
   if (a === 'export' && !b && M === 'GET') {
     const dataset = query.get('dataset') ?? '';
     const format = query.get('format') === 'json' ? 'json' : 'csv';
     const sensitive = query.get('sensitive') === '1';
     if (dataset === 'semua' && format === 'csv') throw new ApiError(422, 'export semua data hanya dalam format JSON');
-    const out = await clusterFetch('GET', `/internal/export?${new URLSearchParams({ dataset, sensitive: sensitive ? 1 : 0 })}`, { actor: user.sub, timeoutMs: 120_000 });
-    const rows = Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.length]));
-    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_EXPORT', detail: { dataset, format, sensitive, rows } });
-    const body = format === 'json' ? JSON.stringify(out, null, 2) : toCsv(out[dataset]);
-    res.writeHead(200, {
-      'content-type': format === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8',
-      'content-disposition': `attachment; filename="rapig-core-${dataset}-${new Date().toISOString().slice(0, 10)}.${format}"`,
-      'content-length': Buffer.byteLength(body), 'cache-control': 'no-store',
+    const upstreamPath = `/internal/export-stream?${new URLSearchParams({ dataset, format, sensitive: sensitive ? 1 : 0 })}`;
+    const filename = `rapig-core-${dataset}-${new Date().toISOString().slice(0, 10)}.${format}`;
+    await adminAudit({ actor: user.sub, ip: clientIp(req), action: 'DATA_EXPORT', detail: { dataset, format, sensitive, mode: 'stream' } });
+    return new Promise((resolve, reject) => {
+      const up = http.request(CLUSTER_BASE + upstreamPath, {
+        method: 'GET',
+        headers: {
+          'x-internal-token': secrets.internalToken,
+          'x-actor-id': `dashboard:${user.sub}`,
+          'x-actor-type': 'dashboard',
+          'x-actor-role': 'admin',
+        },
+        timeout: 600_000,
+      }, (upRes) => {
+        if (upRes.statusCode !== 200) {
+          const chunks = [];
+          upRes.on('data', (c) => chunks.push(c));
+          upRes.on('end', () => {
+            let msg = `cluster responded ${upRes.statusCode}`;
+            try { msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.error?.message ?? msg; } catch {}
+            reject(new ApiError(upRes.statusCode || 502, msg));
+          });
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': format === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8',
+          'content-disposition': `attachment; filename="${filename}"`,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-accel-buffering': 'no',
+        });
+        upRes.pipe(res);
+        upRes.on('end', resolve);
+        upRes.on('error', (err) => { res.destroy(err); resolve(); });
+      });
+      req.on('close', () => { if (!res.writableEnded) up.destroy(); });
+      up.on('timeout', () => { up.destroy(new Error('export stream timeout')); });
+      up.on('error', (err) => {
+        if (!res.headersSent) reject(new ApiError(502, err.message));
+        else { res.destroy(err); resolve(); }
+      });
+      up.end();
     });
-    return res.end(body);
   }
 
   // Bulk upload of a data file (see parsers.js for the formats); ?commit=1 writes, otherwise preview only.

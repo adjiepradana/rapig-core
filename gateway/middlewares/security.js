@@ -83,10 +83,32 @@ export function ipAllowed(ip, whitelist) {
 // key format: rek_<keyId>_<secret>
 const KEY_RE = /^rek_([A-Za-z0-9]{8,32})_([A-Za-z0-9_-]{20,128})$/;
 const DUMMY_HASH = sha256('dummy-key-for-constant-time-path');
+const API_KEY_CACHE_TTL_MS = Math.max(Number(process.env.API_KEY_CACHE_TTL_MS) || 30_000, 0);
+const API_KEY_CACHE_MAX = 500;
+const apiKeyCache = new Map(); // keyId -> { row, expiresAt }
+
+export function invalidateApiKeyCache(keyId = null) {
+  if (keyId) apiKeyCache.delete(keyId);
+  else apiKeyCache.clear();
+}
+
+async function getApiKeyRow(keyId) {
+  if (API_KEY_CACHE_TTL_MS > 0) {
+    const cached = apiKeyCache.get(keyId);
+    if (cached && cached.expiresAt > Date.now()) return cached.row;
+    if (cached) apiKeyCache.delete(keyId);
+  }
+  const row = await get('SELECT * FROM api_keys WHERE key_id = ?', [keyId]);
+  if (API_KEY_CACHE_TTL_MS > 0 && row && row.status === 'active') {
+    if (apiKeyCache.size >= API_KEY_CACHE_MAX) apiKeyCache.delete(apiKeyCache.keys().next().value);
+    apiKeyCache.set(keyId, { row, expiresAt: Date.now() + API_KEY_CACHE_TTL_MS });
+  }
+  return row;
+}
 
 async function lookupApiKey(rawKey) {
   const m = KEY_RE.exec(rawKey);
-  const row = m ? await get('SELECT * FROM api_keys WHERE key_id = ?', [m[1]]) : undefined;
+  const row = m ? await getApiKeyRow(m[1]) : undefined;
   // Always do a constant-time comparison, even for unknown key ids.
   const expected = row ? Buffer.from(row.key_hash, 'hex') : DUMMY_HASH;
   const ok = timingSafeEqual(sha256(rawKey), expected) && row && row.status === 'active';

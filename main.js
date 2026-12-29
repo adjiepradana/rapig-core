@@ -107,6 +107,9 @@ function start(name) {
       case 'policy:update':
         if (name === 'dashboard' && children.gateway?.connected) children.gateway.send({ type: 'policy:apply', policies: msg.policies });
         break;
+      case 'apikey:invalidate':
+        if (name === 'dashboard' && children.gateway?.connected) children.gateway.send({ type: 'apikey:invalidate', keyId: msg.keyId ?? null });
+        break;
     }
   });
 
@@ -123,9 +126,11 @@ function start(name) {
   return child;
 }
 
+const READY_TIMEOUT_MS = Math.max(Number(process.env.RAPIG_READY_TIMEOUT_MS) || 180_000, 15_000);
+
 function waitReady(child) {
   return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('service did not become ready in time')), 15_000);
+    const t = setTimeout(() => reject(new Error(`service did not become ready within ${READY_TIMEOUT_MS} ms (set RAPIG_READY_TIMEOUT_MS to adjust)`)), READY_TIMEOUT_MS);
     child.on('message', (m) => { if (m?.type === 'ready') { clearTimeout(t); resolve(); } });
     child.once('exit', () => { clearTimeout(t); reject(new Error('service exited during startup')); });
   });

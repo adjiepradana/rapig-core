@@ -22,7 +22,7 @@ import { getIonbitCustomersStatus, getIonbitCustomersProgress, requestIonbitCust
 import { previewWebsiteOutlets, syncWebsiteOutlets } from './sync/websiteOutletsSync.js';
 import { getStaffCsStatus, syncCsFromStaffApi, syncCsFromKaryawan, syncResignFromStaffApi, pruneIonbitCs } from './sync/staffCsSync.js';
 import { runImport } from './import/importer.js';
-import { exportData } from './import/exporter.js';
+import { exportData, resolveExportDatasets, streamExportCsv, streamExportJson } from './import/exporter.js';
 import { clearData } from './clear.js';
 import * as nasabah from './handlers/nasabahRepo.js';
 import * as ionbitTx from './handlers/ionbitTxRepo.js';
@@ -147,6 +147,35 @@ const server = http.createServer(async (req, res) => {
       if (rest.join('/') === 'analytics/summary' && req.method === 'GET') return send(res, 200, await analyticsSummary(), startedAt);
       if (rest.join('/') === 'export' && req.method === 'GET') {
         return send(res, 200, await exportData(url.searchParams.get('dataset'), { sensitive: url.searchParams.get('sensitive') === '1' }), startedAt);
+      }
+      if (rest.join('/') === 'export-stream' && req.method === 'GET') {
+        const dataset = url.searchParams.get('dataset') ?? '';
+        const format = url.searchParams.get('format') === 'json' ? 'json' : 'csv';
+        const sensitive = url.searchParams.get('sensitive') === '1';
+        resolveExportDatasets(dataset);
+        if (dataset === 'semua' && format === 'csv') throw new HttpError(422, 'INVALID_FORMAT', 'export semua data hanya dalam format JSON');
+        let aborted = false;
+        res.on('close', () => { if (!res.writableEnded) aborted = true; });
+        const writeChunk = (chunk) => new Promise((resolve) => {
+          if (aborted || res.destroyed) return resolve();
+          if (res.write(chunk)) return resolve();
+          res.once('drain', resolve);
+        });
+        res.writeHead(200, {
+          'content-type': format === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        try {
+          if (format === 'json') await streamExportJson(dataset, writeChunk, { sensitive, isAborted: () => aborted });
+          else await streamExportCsv(dataset, writeChunk, { sensitive, isAborted: () => aborted });
+        } catch (err) {
+          console.error('[clusters] export-stream error:', err.message);
+          res.destroy(err);
+          return;
+        }
+        if (!aborted && !res.destroyed) res.end();
+        return;
       }
       if (rest.join('/') === 'clear' && req.method === 'POST') {
         const out = await clearData(url.searchParams.get('dataset'), {

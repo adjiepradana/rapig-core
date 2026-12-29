@@ -16,7 +16,7 @@ import { POLICIES_PATH, getSecrets } from '../shared/secrets.js';
 import { bulkInsert, closeDb, get, isUnavailable } from '../clusters/dbManager.js';
 import { Telemetry } from './telemetry.js';
 import {
-  GatewayError, clientIp, proxyTrusted, secureTransport, ipAllowed, identify, verifySignature, authorizeCluster, consumeNonce, issueToken, touchApiKey,
+  GatewayError, clientIp, proxyTrusted, secureTransport, ipAllowed, identify, verifySignature, authorizeCluster, consumeNonce, issueToken, touchApiKey, invalidateApiKeyCache,
 } from './middlewares/security.js';
 import { SlidingWindowLimiter } from './middlewares/rateLimiter.js';
 import { checkOperatingHours, upstreamDeadline } from './middlewares/timeControl.js';
@@ -63,6 +63,7 @@ function applyPolicies(next, source) {
 // Path 1: control plane pushes via IPC (process.send from the master).
 process.on('message', (msg) => {
   if (msg?.type === 'policy:apply') applyPolicies(msg.policies, 'ipc');
+  if (msg?.type === 'apikey:invalidate') invalidateApiKeyCache(msg.keyId ?? null);
   if (msg?.type === 'shutdown') shutdown();
 });
 

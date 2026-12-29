@@ -13,6 +13,8 @@ pg.types.setTypeParser(pg.types.builtins.NUMERIC, Number);
 const LEDGER_LOCK = 720_001;
 const SCHEMA_LOCK = 720_002;
 const LOCK_TIMEOUT_MS = 5000; // then the caller gets 503 DB_BUSY
+const STATEMENT_TIMEOUT_MS = Math.max(Number(process.env.PG_STATEMENT_TIMEOUT_MS) || 30_000, 0); // 0 = disabled
+const IDLE_TX_TIMEOUT_MS = Math.max(Number(process.env.PG_IDLE_TX_TIMEOUT_MS) || 60_000, 0); // 0 = disabled
 
 let pool = null;
 const current = new AsyncLocalStorage(); // the open transaction: { client, ledger }
@@ -35,11 +37,16 @@ function getPool() {
     ...connectionConfig(),
     max: Math.max(Number(process.env.PGPOOL_MAX) || 10, 2),
     connectionTimeoutMillis: 5000,
+    ...(STATEMENT_TIMEOUT_MS > 0 ? { statement_timeout: STATEMENT_TIMEOUT_MS } : {}),
+    ...(IDLE_TX_TIMEOUT_MS > 0 ? { idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS } : {}),
     application_name: `rapig-core:${process.env.RAPIG_SERVICE || 'main'}`,
   });
   pool.on('error', (err) => console.error('[db] idle connection lost:', err.message)); // the pool reconnects by itself
   return pool;
 }
+
+/** Disables statement_timeout for the current transaction (used by migrations & long maintenance jobs). */
+export const noStatementTimeout = () => run('SET LOCAL statement_timeout = 0');
 
 /* ------------------------------------------------------------------ queries */
 
@@ -151,6 +158,7 @@ export async function initDb({ waitMs = 60_000 } = {}) {
     }
   }
   await transaction(async () => {
+    await noStatementTimeout(); // schema migrations (e.g. pg_trgm index builds) may exceed default 30s
     await run(`SELECT pg_advisory_xact_lock(${SCHEMA_LOCK})`);
     await run('CREATE TABLE IF NOT EXISTS skema (versi INTEGER NOT NULL)');
     const versi = (await get('SELECT versi FROM skema'))?.versi;

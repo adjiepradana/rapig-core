@@ -1149,23 +1149,24 @@ function renderImport(r) {
 
 function bindExport() {
   const form = $('#export-form');
+  const btn = form.querySelector('button[type="submit"], button.btn');
   const { dataset, format } = form.elements;
   dataset.addEventListener('change', () => {
     if (dataset.value === 'semua') format.value = 'json';
     format.options[0].disabled = dataset.value === 'semua';
   });
-  form.addEventListener('submit', async (e) => {
+  form.addEventListener('submit', (e) => {
     e.preventDefault();
     const f = formObj(form);
     if (f.sensitive && !confirm('Berkas akan berisi nomor telepon dan data pribadi tanpa enkripsi. Lanjutkan?')) return;
-    try {
-      const res = await fetch(`/api/export?${qs(f)}`, { credentials: 'same-origin' });
-      if (res.status === 401) { showLogin(); throw new Error('sesi berakhir, silakan masuk lagi'); }
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `HTTP ${res.status}`);
-      const url = URL.createObjectURL(await res.blob());
-      h('a', { href: url, download: /filename="([^"]+)"/.exec(res.headers.get('content-disposition'))?.[1] ?? 'export' }).click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    } catch (err) { fail(err); }
+    // Stream straight through the browser's download manager (no full-file Blob buffering in JS heap).
+    const origText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = 'Memulai unduhan…'; }
+    const link = h('a', { href: `/api/export?${qs(f)}` });
+    link.click();
+    setTimeout(() => {
+      if (btn) { btn.disabled = false; btn.textContent = origText; }
+    }, 2000);
   });
 }
 

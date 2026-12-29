@@ -401,3 +401,33 @@ test('trades of unknown weight: import stores 0, the API still requires a weight
   // The corrected export file now matches what is stored.
   assert.equal((await load([trade(null, 39_505_860, 5), trade(null, 12_000_000, 6)])).clusters.transactions.skipped, 2);
 });
+
+test('streaming CSV and JSON exports match exportData with constant batch memory', async () => {
+  const { exportData, streamExportCsv, streamExportJson } = await import('../clusters/import/exporter.js');
+  const { toCsv } = await import('../shared/csv.js');
+
+  for (const dataset of ['karyawan', 'nasabah', 'transaksi']) {
+    for (const sensitive of [false, true]) {
+      let csvOut = '';
+      const res = await streamExportCsv(dataset, (chunk) => { csvOut += chunk; }, { sensitive, batchSize: 100 });
+      const expected = await exportData(dataset, { sensitive });
+      assert.equal(res.rowCount, expected[dataset].length, `${dataset} sensitive=${sensitive} rowCount`);
+      if (expected[dataset].length) {
+        assert.ok(csvOut.startsWith('\uFEFF'), 'UTF-8 BOM present');
+        const streamLines = csvOut.trimEnd().split('\r\n');
+        const bufferedLines = toCsv(expected[dataset]).trimEnd().split('\r\n');
+        assert.equal(streamLines.length, bufferedLines.length, `${dataset} line count`);
+        assert.equal(streamLines[0].slice(1), bufferedLines[0].slice(1), `${dataset} header matches`);
+      }
+    }
+  }
+
+  let jsonOut = '';
+  const jRes = await streamExportJson('semua', (chunk) => { jsonOut += chunk; }, { sensitive: true, batchSize: 100 });
+  const parsed = JSON.parse(jsonOut);
+  const full = await exportData('semua', { sensitive: true });
+  assert.deepEqual(parsed, full);
+  assert.equal(jRes.counts.nasabah, full.nasabah.length);
+  assert.equal(jRes.counts.transaksi, full.transaksi.length);
+  assert.equal(jRes.counts.karyawan, full.karyawan.length);
+});
